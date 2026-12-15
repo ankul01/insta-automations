@@ -1,0 +1,35 @@
+# Secrets are forwarded via secrets: inherit. Which credentials you need depends on
+# stages.code / stages.fix in .agent-factory.yml (cursor → CURSOR_API_KEY;
+# gemini_cli → GEMINI_API_KEY; custom_cli → CUSTOM_CODER_CMD plus keys your CLI
+# reads, e.g. OPENAI_API_KEY). Also: GROQ_API_KEY, NVIDIA_API_KEY.
+# The called reusable workflow enforces a ~15 minute job budget (timeout-minutes
+# cannot be set on a job that uses: a reusable workflow). Override CLI subprocess
+# timeout with repository variable CODER_FALLBACK_TIMEOUT_SEC (alias GEMINI_CLI_TIMEOUT_SEC);
+# use 600 or less so the sum of fallback CLI attempts stays within the job budget.
+name: Trigger Cursor Coding Agent on Approved Plan
+
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+    paths:
+      - 'docs/plans/**'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  launch-cursor-coder:
+    if: github.event.pull_request.merged == true && startsWith(github.head_ref, 'plan/')
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ankul01/agent-factory/.github/workflows/reusable-trigger-coder.yml@v1
+    with:
+      head_ref: ${{ github.head_ref }}
+      base_ref: ${{ github.base_ref }}
+      merge_commit_sha: ${{ github.event.pull_request.merge_commit_sha }}
+      pr_number: "${{ github.event.pull_request.number }}"
+      pr_body: ${{ github.event.pull_request.body }}
+    secrets: inherit

@@ -1,0 +1,31 @@
+# Secrets are forwarded via secrets: inherit. Which API keys you need depends on
+# stages.plan / stages.review in .agent-factory.yml (for example GEMINI_API_KEY,
+# GROQ_API_KEY, NVIDIA_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY,
+# XAI_API_KEY, OPENAI_COMPATIBLE_API_KEY, CURSOR_API_KEY).
+name: Revise Plan from PR Feedback
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  revise:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.sender.type != 'Bot' &&
+      github.actor == github.repository_owner &&
+      startsWith(github.event.comment.body, '/revise')
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ankul01/agent-factory/.github/workflows/reusable-planner-revise.yml@v1
+    with:
+      pr_number: ${{ github.event.issue.number }}
+      comment_body: ${{ github.event.comment.body }}
+    secrets: inherit
