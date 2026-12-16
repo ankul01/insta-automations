@@ -1,0 +1,71 @@
+{
+  "plan_id": "20261216-030929-rf-04-pure-python-motion-renderer-pycaps",
+  "slug": "rf-04-pure-python-motion-renderer-pycaps",
+  "title": "RF-04: Pure-Python Motion Renderer (pycaps + Pillow/FFmpeg) & Publishing Kit Exporter",
+  "status": "draft",
+  "created_at": "2026-12-16T03:09:29Z",
+  "revised_at": "2026-12-16T18:30:14Z",
+  "requirement_ref": "RF-04",
+  "deploy_mode": "local",
+  "revision_notes": [
+    "Precondition: RF-01 and RF-02 merged on main (schema, validator, cli prep/doctor/validate, media_prep, conftest ffmpeg guard)",
+    "Preserve RF-02 media_prep.py; new timeline_audio.py assembles J-cut voice bus and calls master_voice_audio unchanged",
+    "Scratch only under work/<reel_id>/_render_tmp/; never purge work/<reel_id>/",
+    "Segment joins via media_prep.concat_av_segments filter_complex concat only; ban concat demuxer",
+    "Framed mode: horizontal 4:3 1080x810 at y~260..1070; caption band y=1090..1480; cover titles y=260..420",
+    "In-place rewinds; optional TimelineSegment.speaker_sync_start for B-roll PiP",
+    "Pillow phrase-chunk kinetic captions default; captions during b-roll; suppress only flash_card; no imageio-ffmpeg",
+    "Optional pycaps extra only if uv lock stays green; pycaps path tested via mock",
+    "Committed valid assets/sfx/whoosh.wav and pop.wav; strict _resolve_sfx_path preserved"
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf04-render-engine",
+          "title": "Pure-Python motion renderer, captions, cards, and publishing kit exporter",
+          "type": "engine",
+          "description": "Add templates/captions.css; implement cards.py, captions.py (Pillow phrase-chunk kinetic default, optional pycaps), timeline_audio.py (J-cut assemble + delegate to RF-02 master_voice_audio), and render.py with preview/final modes, in-place rewinds, horizontal 4:3 framing, PiP with speaker_sync_start, micro_zoom 2x zoompan at fps=30, filter_complex concat via concat_av_segments only, and publishing kit exports. Extend schema.py with optional speaker_sync_start; extend cli.py with reel render without changing doctor/validate/prep. Update pyproject.toml (pillow, lock-safe optional captions). Bundle OFL fonts and valid assets/sfx wavs. Add tests/test_render.py using conftest synthetic fixtures and system ffmpeg/ffprobe. Promote validator timeline helpers to public aliases. Do not modify media_prep.py, .github/workflows/**, or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            "templates/",
+            "assets/fonts/",
+            "assets/sfx/",
+            "src/reel_factory/cards.py",
+            "src/reel_factory/captions.py",
+            "src/reel_factory/timeline_audio.py",
+            "src/reel_factory/render.py",
+            "src/reel_factory/schema.py",
+            "src/reel_factory/cli.py",
+            "src/reel_factory/validator.py",
+            "tests/test_render.py",
+            "tests/fixtures/"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml",
+            "src/reel_factory/media_prep.py"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "uv sync --group dev succeeds on Python 3.12 without requiring captions extra.",
+            "uv run pytest tests/test_render.py passes offline with system ffmpeg/ffprobe (conftest guard).",
+            "Preview render produces 540x960 MP4 under work/<reel_id>/; scratch only in _render_tmp/; final produces 1080x1920 30fps yuv420p plus Export sidecars.",
+            "framed_4x3_top_header uses horizontal 4:3 (e.g. 1080x810); full_bleed_chin_safe renders; rewind does not lengthen output duration.",
+            "FFmpeg graphs/argv contain no drawtext and no concat demuxer; joins use concat_av_segments.",
+            "Invalid manifest rejected before subprocess; uv run ruff check . passes.",
+            "reel render registered; doctor, validate, and prep unchanged."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_render.py -q",
+            "uv run pytest -q"
+          ]
+        }
+      ]
+    }
+  ]
+}
