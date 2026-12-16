@@ -1,0 +1,56 @@
+{
+  "plan_id": "20261216-030931-rf-06-antigravity-make-reel-skill-creato",
+  "slug": "rf-06-antigravity-make-reel-skill-creato",
+  "title": "RF-06: Antigravity /make-reel Skill, Creator Mode Rules & One-Shot Mac Laptop Setup",
+  "status": "draft",
+  "created_at": "2026-12-16T03:09:31Z",
+  "requirement_ref": "RF-06",
+  "deploy_mode": "local",
+  "integration_prerequisite": "Merge or rebase onto RF-01 through RF-05 so src/reel_factory/cli.py registers analyze, broll-prep, render, doctor, and validate before packaging tests pass.",
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf06-creator-packaging",
+          "title": "Antigravity creator rules, make-reel skill, style guide, Mac setup, and packaging tests",
+          "type": "general",
+          "description": "Add GEMINI.md workspace invariants, .agents/rules/creator-mode.md, .agents/skills/make-reel/SKILL.md (full eight-step turnkey flow with uv run reel analyze, broll-prep, validate, render), Style/style-guide.md, scripts/setup_laptop.sh (idempotent macOS bootstrap), HOW_TO_USE.md (<=15 lines), and tests/test_packaging.py enforcing file presence, skill frontmatter, SKILL.md CLI cross-check against Typer registered_commands, bash -n on setup script, and golden reel validate. Do not modify .github/workflows/** or .agent-factory.yml. Do not implement renderer/analyzer engines (RF-01–RF-05).",
+          "depends_on": [],
+          "owned_paths": [
+            "GEMINI.md",
+            ".agents/rules/creator-mode.md",
+            ".agents/skills/make-reel/SKILL.md",
+            "Style/style-guide.md",
+            "scripts/setup_laptop.sh",
+            "HOW_TO_USE.md",
+            "tests/test_packaging.py",
+            "docs/plans/20261216-030931-rf-06-antigravity-make-reel-skill-creato.md",
+            "docs/plans/20261216-030931-rf-06-antigravity-make-reel-skill-creato.plan.json"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "GEMINI.md, creator-mode rule, make-reel SKILL.md, style-guide.md, HOW_TO_USE.md, and scripts/setup_laptop.sh exist and are non-empty.",
+            "make-reel SKILL.md frontmatter includes name: make-reel and a non-empty description.",
+            "Every uv run reel <subcommand> in SKILL.md matches a Typer registered subcommand in src/reel_factory/cli.py.",
+            "bash -n scripts/setup_laptop.sh succeeds.",
+            "examples/reel2_golden_manifest.json passes uv run reel validate with RF-01 companion fixtures.",
+            "uv run ruff check . passes.",
+            "uv run pytest tests/test_packaging.py passes."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_packaging.py -q",
+            "bash -n scripts/setup_laptop.sh",
+            "uv run reel validate --manifest examples/reel2_golden_manifest.json --analysis examples/reel2_sample_analysis.json --broll-index examples/reel2_broll_index.json"
+          ]
+        }
+      ]
+    }
+  ]
+}
