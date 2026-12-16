@@ -278,6 +278,8 @@ def normalize_to_proxy(
             "bt709",
             "-colorspace",
             "bt709",
+            "-bsf:v",
+            "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
             "-movflags",
             "+write_colr",
             "-c:a",
