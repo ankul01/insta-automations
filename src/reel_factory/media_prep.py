@@ -14,7 +14,7 @@ from rich.console import Console
 
 from reel_factory.schema import SfxCue, SourceClipInfo
 
-PROXY_NORM_VERSION = "rf02-v1"
+PROXY_NORM_VERSION = "rf02-v2"
 HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
 LIP_SYNC_MAX_DELTA_SEC = 0.04
 PROXY_AUDIO_RATE = 48000
@@ -198,7 +198,10 @@ def _build_normalize_vf(
             "zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
         )
     else:
-        parts.append("format=yuv420p")
+        parts.append(
+            "format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:"
+            "colorspace=bt709:range=tv"
+        )
 
     parts.append("fps=30")
 
