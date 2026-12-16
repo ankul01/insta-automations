@@ -2,6 +2,7 @@
 plan_id: 20261216-030549-rf-02-media-proxy-normalizer-voice-first
 status: draft
 created_at: 2026-12-16T03:05:49Z
+revised_at: 2026-12-16T03:17:00Z
 ---
 
 # RF-02: Media Proxy Normalizer & Voice-First Audio Engine
@@ -10,60 +11,55 @@ created_at: 2026-12-16T03:05:49Z
 
 ### Clarifying Questions
 
-- When should `normalize_to_proxy()` upscale sub-1080 sources with Lanczos + `unsharp`? *(Recommended default: only when the caller passes `target_height: int = 1080` explicitly; default `target_height=None` preserves source height after CFR/bt709 normalization.)*
-- For `reel prep --input <path>`, how should directories be walked and failures reported? *(Recommended default: recurse one level for files only if path is a directory; accept `.mp4`, `.mov`, `.MOV`, `.m4v`; skip other extensions with a Rich yellow warning; exit `0` if at least one file normalized successfully, `1` if no inputs found or every file failed.)*
-- If `deepfilternet-slim` is installed but its denoiser throws at runtime, should processing continue? *(Recommended default: log a Rich warning and fall back to FFmpeg `afftdn=nf=-25`, same as when the package is not installed.)*
-- Should stale proxy cache entries be rebuilt automatically when the normalization version salt changes? *(Recommended default: yes — include a `PROXY_NORM_VERSION` string in the cache key; never reuse a file whose name only matches the raw SHA-256 of source bytes without that salt.)*
+- When should `normalize_to_proxy()` upscale with Lanczos + `unsharp`? *(Recommended default: only when the caller passes `target_short_edge: int = 1080` explicitly; default `target_short_edge=None` preserves source dimensions after CFR/bt709 normalization.)*
+- For `reel prep --input <path>`, how should directories be walked and failures reported? *(Recommended default: if path is a directory, collect media files one level deep; accept `.mp4`, `.mov`, `.MOV`, `.m4v`; skip other extensions with a Rich yellow warning; exit `0` if at least one file normalized successfully, `1` if no inputs found or every file failed.)*
+- Should stale proxy cache entries be rebuilt automatically when the normalization version salt changes? *(Recommended default: yes — cache digest includes `PROXY_NORM_VERSION` and the effective `target_short_edge` value; never reuse a proxy whose key omits either.)*
 
 ### Assumptions
 
 - **RF-01 layout on the integration branch:** `src/reel_factory/` exists with `cli.py` (`typer` app, console script `reel = "reel_factory.cli:app"`), `schema.py` (including `SfxCue`), Hatchling src layout, and `uv sync --group dev` installing runtime + dev groups per RF-01 plan. Current `main` snapshot may still be bootstrap-only; the coding agent rebases onto merged RF-01 or lands RF-01 first before RF-02 code.
-- **Subprocess I/O:** FFmpeg/ffprobe invoked via `subprocess.run` with argument lists (no shell), `check=False`, captured stderr; per-invocation timeout via `subprocess` timeout or `AbortController`-style deadline (**300s** for normalize, **120s** for trim/audio, **60s** for probe) to avoid CI hangs.
-- **`SourceClipInfo` lives in `schema.py`:** RF-02 adds probe fields (`width`, `height`, `fps`, `color_transfer`, `is_hdr`) additively without breaking RF-01 JSON fixtures (`duration`, `path` remain as RF-01 defines them).
-- **`SfxCue` import:** `master_voice_audio` accepts `list[SfxCue]` imported from `reel_factory.schema` (`at_sec`, `kind: Literal["whoosh", "pop"]`, `gain_db: float = -16.0`).
-- **CI FFmpeg:** `ubuntu-latest` runners expose `ffmpeg` and `ffprobe` on `PATH` (not installed by this repo’s workflows — workflows under `.github/workflows/**` stay unchanged). Tests call `shutil.which("ffmpeg")` and `pytest.skip` only as a last resort with a clear message; primary gate is acceptance criteria on Linux CI.
-- **`numpy` / `soundfile`:** Added to `[project] dependencies` (core runtime), not only an optional extra; `deepfilternet-slim` remains in `[project.optional-dependencies] media` and is never imported at module import time.
-- **No `drawtext`:** No FFmpeg filter graph in RF-02 uses `drawtext` (macOS Homebrew FFmpeg constraint from requirement).
+- **Subprocess I/O:** FFmpeg/ffprobe invoked via `subprocess.run` with argument lists (no shell), `check=False`, captured stderr; per-invocation timeouts (**300s** normalize, **120s** trim/audio, **60s** probe).
+- **`SourceClipInfo` in `schema.py`:** RF-02 adds probe fields additively without breaking RF-01 JSON fixtures.
+- **`SfxCue` import:** `master_voice_audio` accepts `list[SfxCue]` from `reel_factory.schema`.
+- **CI FFmpeg:** Tests **must not** `pytest.skip` when `ffmpeg`/`ffprobe` are missing — `conftest.py` session-scoped autouse (or module import) asserts both are on `PATH` and fails collection with an explicit error so CI cannot pass with zero media tests executed.
+- **`numpy` / `soundfile`:** In `[project] dependencies`. **`[project.optional-dependencies] media = []`** remains empty for RF-02 (no `deepfilternet-slim` pin — it breaks universal lock resolution). Denoise is an injectable `_denoise_voice()` hook defaulting to FFmpeg `afftdn=nf=-25`; optional third-party plugins are out of scope and tested only via mocks.
+- **No `drawtext`:** No FFmpeg filter graph uses `drawtext`.
 
 ## 2. Scope and Non-Goals
 
 - **In Scope:**
-  - New module `src/reel_factory/media_prep.py` with `probe_media`, `normalize_to_proxy`, `prep_speaker_av`, `master_voice_audio`, `concat_av_segments`.
-  - Additive `pyproject.toml` dependency entries: `numpy>=1.26`, `soundfile>=0.12`; optional extra `media` includes `deepfilternet-slim` with graceful absence.
-  - Additive `schema.py` fields on `SourceClipInfo` required by `probe_media` (if not already present).
-  - Additive `cli.py` subcommand `reel prep --input <file_or_dir>` pre-warming `.cache/proxies/` and printing Rich table of probed specs.
-  - New offline test module `tests/test_media_prep.py` using FFmpeg `testsrc2` + `sine` synthetic clips generated in fixtures (no committed binary media).
-  - Small private helpers inside `media_prep.py` (e.g. `_run_ffmpeg`, `_ffprobe_json`, `_proxy_cache_key`, `_ffmpeg_has_filter`) — no separate package unless file exceeds ~400 lines.
+  - `src/reel_factory/media_prep.py`: `probe_media`, `normalize_to_proxy`, `prep_speaker_av`, `master_voice_audio`, `concat_av_segments`, plus injectable `_denoise_voice()`.
+  - `pyproject.toml`: `numpy>=1.26`, `soundfile>=0.12` in runtime deps; **`media` optional extra stays `[]`**.
+  - Additive `SourceClipInfo` fields; `reel prep --input`; `tests/test_media_prep.py` + `tests/conftest.py` (FFmpeg required, synthetic clips only).
 
 - **Non-Goals:**
-  - Manifest validation, rendering pipeline, caption burn-in, b-roll indexing, or transcription.
-  - Background music beds, score tracks, or automatic SFX discovery (only explicit `SfxCue` list).
-  - FFmpeg `drawtext`, HyperFrames, cloud transcode APIs, or network calls in tests.
-  - Changes to **`.github/workflows/**`** or **`.agent-factory.yml`** (protected per `.agent-factory.yml`).
-  - Installing `deepfilternet-slim` in CI (tests assert fallback path without it).
+  - Pinning or installing `deepfilternet-slim` in `pyproject.toml` or CI.
+  - `colorspace=all=bt709` filter on unknown/HDR-tagged inputs; `tonemap` without `zscale`/`gbrpf32le`.
+  - Workflow changes, background music, `drawtext`.
 
 ## 3. Acceptance Criteria
 
-1. **Given** synthetic SDR and HDR-tagged clips generated via FFmpeg in `tests/test_media_prep.py`, **when** `probe_media(path)` runs, **then** returned `SourceClipInfo` matches known duration (±0.05s), width, height, fps (±0.1), `is_hdr` true iff `color_transfer` ∈ `{"arib-std-b67", "smpte2084"}`.
-2. **Given** a VFR or arbitrary-fps synthetic MP4, **when** `normalize_to_proxy(src, cache_dir)` runs, **then** output exists under `cache_dir/<hash>.mp4`, ffprobe reports `30/1` (or equivalent) frame rate, `pix_fmt=yuv420p`, and BT.709 color metadata; **when** called again without source change, **then** the same path is returned and FFmpeg is not re-run (assert via subprocess spy or mtime unchanged within test window).
-3. **Given** a normalized proxy and trim window `(start, end)`, **when** `prep_speaker_av(proxy, start, end, out_path)` runs, **then** `abs(video_stream.duration - audio_stream.duration) <= 0.04` seconds per ffprobe.
-4. **Given** a mono narration WAV and two `SfxCue` entries with tiny generated whoosh/pop files in `sfx_dir`, **when** `master_voice_audio(...)` runs without `deepfilternet-slim` installed, **then** processing completes using `afftdn` fallback; integrated loudness is **−14 ± 1.5 LUFS** (measured via FFmpeg `loudnorm` print_format=json first pass or `ebur128` on the output).
-5. **Given** three short A/V segments from `prep_speaker_av`, **when** `concat_av_segments` joins them, **then** output duration equals sum of segment durations within **0.05s** and has both video and audio streams.
-6. **Given** `uv run pytest tests/test_media_prep.py` and `uv run ruff check .` on Python 3.12, **then** both exit **0** with no network access.
-7. **Given** `reel prep --input <synthetic_file>` via `CliRunner`, **when** the command succeeds, **then** Rich stdout includes a table row with width, height, fps, HDR flag, and proxy cache path.
+1. **Given** synthetic SDR and HDR-tagged clips, **when** `probe_media` runs, **then** `SourceClipInfo` matches duration (±0.05s), resolution, fps (±0.1), and `is_hdr` iff `color_transfer` ∈ `{"arib-std-b67", "smpte2084"}`.
+2. **Given** synthetic MP4 (including audio-less b-roll), **when** `normalize_to_proxy` runs, **then** output is `30fps` CFR, `yuv420p`, explicit BT.709 container/stream metadata, **48 kHz stereo** audio (silent `anullsrc` if source had no audio); cache hit on second call with no re-encode; digest uses streaming `hashlib.file_digest` and includes `PROXY_NORM_VERSION` + `target_short_edge`; final file written via temp `.tmp.mp4` + `os.replace`.
+3. **Given** portrait `464×832` with `target_short_edge=1080`, **when** normalized, **then** output is `1080×1920` (`scale=1080:-2`); landscape short edge scales with `scale=-2:1080`; **scale + unsharp run only after** HDR tone-map (never before).
+4. **Given** proxy + trim window, **when** `prep_speaker_av` runs with `trim`/`atrim` + `setpts`/`asetpts=PTS-STARTPTS`, **then** `|video_duration - audio_duration| <= 0.04s`.
+5. **Given** narration ≥ **3.0s** and optional SFX, **when** `master_voice_audio` runs, **then** integrated loudness **−14 ± 1.5 LUFS**; output **48 kHz stereo**; `alimiter=limit=0.841:level=false`; empty `sfx_cues` skips `amix` but still applies limiter; `_denoise_voice` default uses `afftdn`; mock injection test proves hook swap.
+6. **Given** three segments (including one from audio-less source normalized with silent track), **when** `concat_av_segments` runs, **then** total duration within 0.05s of sum; `setsar=1` on video; audio format matches across inputs.
+7. **Given** `uv run pytest tests/test_media_prep.py` and `uv run ruff check .`, **then** exit **0** offline; **missing `ffmpeg` causes test failure**, not skip.
+8. **Given** `reel prep --input`, **then** Rich table includes specs and proxy path; CLI uses `--target-short-edge` (not `--target-height`).
 
 ### Requirement traceability (Deliverables → tests)
 
 | RF-02 deliverable | Implementation anchor | Minimum test coverage |
 |-------------------|----------------------|------------------------|
-| `probe_media` | `media_prep.probe_media` | SDR synthetic clip; HDR metadata clip; invalid path raises |
-| `normalize_to_proxy` | `media_prep.normalize_to_proxy` | 30fps/yuv420p/bt709; cache hit; HDR branch or zscale fallback branch |
-| `prep_speaker_av` | `media_prep.prep_speaker_av` | A/V duration lock ≤ 0.04s |
-| `master_voice_audio` | `media_prep.master_voice_audio` | LUFS band; afftdn fallback without deepfilter |
-| `concat_av_segments` | `media_prep.concat_av_segments` | Three clips, total duration |
-| `reel prep` CLI | `cli.prep` | CliRunner table output + exit code |
-| `pyproject` deps | `pyproject.toml` | Import `numpy`, `soundfile`; optional deepfilter not required |
-| No `drawtext` | all filter strings | Static assert / grep test that no graph contains `drawtext` |
+| `probe_media` | `probe_media` | SDR + HDR metadata; invalid path |
+| `normalize_to_proxy` | `normalize_to_proxy` | Cache stream-hash + atomic write; audio-less → silent stereo; portrait/landscape scale; HDR+zscale vs HDR-no-zscale fallback flags only |
+| `prep_speaker_av` | `prep_speaker_av` | Filter-graph trim; A/V lock ≤ 0.04s |
+| `master_voice_audio` | `master_voice_audio`, `_denoise_voice` | LUFS ≥3s fixture; limiter `0.841`; no-SFX path; mock denoise hook |
+| `concat_av_segments` | `concat_av_segments` | 3 clips; `setsar=1` |
+| `reel prep` | `cli.prep` | `--target-short-edge`; Rich table |
+| `pyproject` | `pyproject.toml` | `uv sync` without optional media pins |
+| No `drawtext` | filter strings | grep/static test |
 
 ## 4. Proposed Implementation Steps
 
@@ -73,63 +69,49 @@ created_at: 2026-12-16T03:05:49Z
 
 | Order | Action |
 |------|--------|
-| 1.1 | Append `numpy>=1.26` and `soundfile>=0.12` to `[project] dependencies` (alongside RF-01 runtime deps). |
-| 1.2 | Extend `[project.optional-dependencies] media` to list `deepfilternet-slim` (pin loosely, e.g. `deepfilternet-slim>=0.5`); document in comment that import is optional at runtime. |
-| 1.3 | Preserve `[dependency-groups] dev`, `[tool.ruff]`, `[tool.pytest.ini_options]`, `[project.scripts]`, and build-system blocks from RF-01. |
+| 1.1 | Append `numpy>=1.26`, `soundfile>=0.12` to `[project] dependencies`. |
+| 1.2 | Keep **`[project.optional-dependencies] media = []`** (empty list / placeholder comment only). **Do not** add `deepfilternet-slim` or any version pin that breaks `uv lock`. |
+| 1.3 | Preserve RF-01 build-system, scripts, ruff, pytest blocks. |
 
 ### Step 2 — `src/reel_factory/schema.py` (additive)
 
-| Order | Action |
-|------|--------|
-| 2.1 | On `SourceClipInfo`, ensure fields: `path: str`, `duration: float`, `width: int`, `height: int`, `fps: float`, `color_transfer: str \| None = None`, `is_hdr: bool = False`. Use defaults so existing RF-01 JSON examples still parse. |
-| 2.2 | **Preserved invariants:** `SfxCue`, `ReelManifest`, and all RF-01 exports remain importable unchanged. |
+Unchanged from prior plan: extend `SourceClipInfo` with `width`, `height`, `fps`, `color_transfer`, `is_hdr` (defaults preserve RF-01 JSON).
 
 ### Step 3 — `src/reel_factory/media_prep.py` (new)
 
 | Order | Action |
 |------|--------|
-| 3.1 | Module constants: `PROXY_NORM_VERSION = "rf02-v1"`, `HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})`, `LIP_SYNC_MAX_DELTA_SEC = 0.04`, `DEFAULT_SFX_GAIN_DB = -16.0`, subprocess timeouts as in Assumptions. |
-| 3.2 | **`probe_media(path: Path) -> SourceClipInfo`:** Run `ffprobe -v error -show_format -show_streams -of json`. Parse first video stream for width, height, `avg_frame_rate` (or `r_frame_rate`) → float fps; `duration` from stream or format; `color_transfer` from `color_transfer` tag or `side_data` where present; set `is_hdr` from membership in `HDR_TRANSFERS`. Map `path` to resolved string. Raise `MediaPrepError` (subclass of `RuntimeError`) on missing file, non-zero ffprobe, or no video stream. |
-| 3.3 | **`normalize_to_proxy(src, cache_dir=Path(".cache/proxies"), target_height: int \| None = None) -> Path`:** Ensure `cache_dir.mkdir(parents=True, exist_ok=True)`. Cache key `sha256(file_bytes + PROXY_NORM_VERSION.encode()).hexdigest()` → `cache_dir / f"{digest}.mp4"`. If file exists, return immediately. Build video filter chain: (optional HDR) tone-map branch; `fps=30`; format `yuv420p`; colorspace bt709 via `colorspace=all=bt709` or explicit `setparams` as needed; if `target_height` set and `probe height < target_height`, prepend `scale=-2:{target_height}:flags=lanczos,unsharp=5:5:0.45:5:5:0.0`. **HDR branch:** if `probe_media(src).is_hdr` and `_ffmpeg_has_filter("zscale")`, apply exact chain from requirement: `zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p`; **fallback:** if HDR but no `zscale`, log warning and use `tonemap=tonemap=hable:desat=0` + `zscale` omission (bt709 `colorspace` only). Encode: `libx264` `-pix_fmt yuv420p`, audio copied or re-encoded to AAC if present (`-c:a aac`); never use `drawtext`. |
-| 3.4 | **`prep_speaker_av(proxy_path, start, end, out_path) -> Path`:** Single FFmpeg invocation with `-ss {start} -to {end}` **before** `-i` (input seek) or input-side seek plus re-encode — implementer picks one consistent pattern; **must** re-encode video (`libx264`, `fps=30`, `yuv420p`) and audio (`aac`) in one graph so lengths match. Validate `end > start`. |
-| 3.5 | **`master_voice_audio(voice_wav, sfx_cues, sfx_dir, out_wav) -> Path`:** (A) Decode narration to WAV if needed via FFmpeg. (B) Voice chain order: `highpass=f=80` → denoise (`_apply_denoise()`: try `deepfilternet-slim` Python path on PCM loaded via `soundfile`, write temp WAV; on `ImportError` or runtime failure use `afftdn=nf=-25` in FFmpeg) → `acompressor` (gentle defaults, e.g. `threshold=-18dB:ratio=3`) → two-pass `loudnorm=I=-14:TP=-1.5:LRA=11` (pass 1: `loudnorm=...:print_format=json` parsed from stderr; pass 2: apply measured `measured_I`, `measured_LRA`, `measured_TP`, `measured_thresh`, `offset`) → `afade=t=in:st=0:d=0.025,afade=t=out:st={dur-0.025}:d=0.025`. (C) For each `SfxCue`, load `sfx_dir / f"{cue.kind}.wav"` (or `.mp3` if only that exists — prefer `.wav` in tests), adelay/atrim to `cue.at_sec`, volume `cue.gain_db`. (D) Mix: `amix=inputs=N:normalize=0` then `alimiter=limit=-1.5dB`. **Never** add music. Output mono or stereo WAV at `out_wav`. |
-| 3.6 | **`concat_av_segments(segment_paths, out_path) -> Path`:** FFmpeg `filter_complex` with `concat=n={N}:v=1:a=1[outv][outa]`; map outputs; re-encode. **Never** use `-f concat -c copy`. |
-| 3.7 | Export public functions in `__all__`; keep subprocess helpers private. |
+| 3.1 | Constants: `PROXY_NORM_VERSION = "rf02-v1"`, `HDR_TRANSFERS`, `LIP_SYNC_MAX_DELTA_SEC = 0.04`, `PROXY_AUDIO_RATE = 48000`, `PROXY_AUDIO_CHANNELS = 2`, `ALIMITER_LINEAR = 0.841` (−1.5 dBFS). |
+| 3.2 | **`_proxy_cache_key(src, target_short_edge: int \| None) -> str`:** `hashlib.file_digest(open(src,"rb"), "sha256", chunk_size=1_048_576)` then update digest with `PROXY_NORM_VERSION` and `repr(target_short_edge)` (e.g. `digest.update(...)` on a single hasher after file digest, or hash the hex + salt). Final path: `cache_dir / f"{hexdigest}.mp4"`. |
+| 3.3 | **`probe_media`:** unchanged ffprobe JSON parsing. |
+| 3.4 | **`normalize_to_proxy(src, cache_dir=Path(".cache/proxies"), target_short_edge: int \| None = None) -> Path`:** If cache final exists, return it. Else encode to **`cache_dir / f"{digest}.tmp.mp4"`**, then **`os.replace(tmp, final)`** on success; delete `.tmp.mp4` on failure. **Video filter order:** (1) HDR only if `is_hdr` **and** `_ffmpeg_has_filter("zscale")`: exact chain `zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p`; (2) else (SDR or HDR without zscale): **`format=yuv420p`** only — **never** `tonemap` without `zscale`/`gbrpf32le`, **never** `colorspace=all=bt709`; (3) `fps=30`; (4) if `target_short_edge` set and `min(width,height) < target_short_edge`: portrait (`height > width`) → `scale={target_short_edge}:-2:flags=lanczos`, else `scale=-2:{target_short_edge}:flags=lanczos`, then `unsharp=5:5:0.45:5:5:0.0`; (5) `setsar=1`. **Encoder output flags:** `-pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709`. **Audio:** if source has audio → resample to `-ar 48000 -ac 2` AAC; if no audio → `-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000` muxed for full duration (`-shortest`). `libx264`, no `drawtext`. |
+| 3.5 | **`prep_speaker_av`:** One `-i proxy_path`; **`filter_complex`**: video `[0:v]trim=start={start}:end={end},setpts=PTS-STARTPTS,fps=30,format=yuv420p,setsar=1[v]`; audio `[0:a]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[a]`; map `[v]`/`[a]`; encode `libx264` + `aac`. Reject `end <= start`. |
+| 3.6 | **`_denoise_voice(filter_chain_input_label) -> str`:** Module-level callable default: append `afftdn=nf=-25` to FFmpeg audio chain. Tests patch this hook to assert injection; no optional package import in RF-02. |
+| 3.7 | **`master_voice_audio`:** Voice chain on `voice_wav`: `highpass=f=80` → `_denoise_voice(...)` → gentle `acompressor` → two-pass `loudnorm=I=-14:TP=-1.5:LRA=11` (parse pass-1 JSON from stderr) → **`aformat=sample_rates=48000:channel_layouts=stereo`** (force rate/channels after loudnorm’s internal high rate). **Micro-fades:** `fade_out_start = max(0.0, duration - 0.025)`; `fade_out_d = min(0.025, duration / 2)`; skip out-fade if `duration < 0.05`. **SFX:** for each cue, separate `-i sfx_dir/{kind}.wav`; per input `adelay={int(at_sec*1000)}:all=1,volume={gain_db}dB,aformat=sample_rates=48000:channel_layouts=stereo`. If `sfx_cues` non-empty: `amix=inputs=N+1:duration=first:normalize=0` (voice + SFX); if empty: voice only. Always end with **`alimiter=limit=0.841:level=false`**. Output WAV **48 kHz stereo**. No background music. |
+| 3.8 | **`concat_av_segments`:** Per input, normalize streams: video `setsar=1,fps=30,format=yuv420p`; audio `aresample=48000,aformat=channel_layouts=stereo`; `concat=n=N:v=1:a=1`; re-encode. No concat demuxer copy. |
 
-**Preserved invariants:** Functions are pure regarding manifest state; no writes outside `cache_dir`, explicit `out_path` args, and temp dirs. Idempotent cache: same source bytes + version → same proxy path.
+**Preserved invariants:** Idempotent cache; partial `.tmp.mp4` never returned as final cache hit.
 
-**Negative / out-of-order cases:**
-
-- Missing ffprobe/ffmpeg on PATH → `MediaPrepError` with actionable message (CLI `prep` exits 1).
-- `start < 0` or `end <= start` in trim → `ValueError` before FFmpeg.
-- Unknown `SfxCue.kind` file missing in `sfx_dir` → skip cue with warning or `MediaPrepError` *(implementer: raise `MediaPrepError` — fail fast in tests)*.
-- Empty `segment_paths` in concat → `ValueError`.
-- FFmpeg non-zero exit → attach stderr tail in exception.
-- HDR source on FFmpeg without `zscale` → fallback path still yields playable SDR proxy (test mocks `_ffmpeg_has_filter`).
+**Negative cases:** HDR without `zscale` → warning + SDR tags only (no tonemap). FFmpeg missing → `MediaPrepError`. Empty concat → `ValueError`.
 
 ### Step 4 — `src/reel_factory/cli.py` (additive)
 
 | Order | Action |
 |------|--------|
-| 4.1 | Register `prep` command on existing `app` Typer instance. |
-| 4.2 | Options: `--input` (file or directory, required), `--cache-dir` (default `.cache/proxies`), optional `--target-height` (int, default omitted = no upscale per clarifying default). |
-| 4.3 | For each discovered media file: `probe_media` → `normalize_to_proxy` → collect rows; print Rich `Table` columns: `Path`, `WxH`, `FPS`, `HDR`, `Duration`, `Proxy`. |
-| 4.4 | **Preserved invariants:** Existing `doctor` and `validate` commands and exit semantics unchanged. |
+| 4.1 | `prep` with `--input`, `--cache-dir`, optional **`--target-short-edge`** (int, default omitted). |
+| 4.2 | Call `normalize_to_proxy(..., target_short_edge=...)`. |
 
-### Step 5 — `tests/test_media_prep.py` (new)
+### Step 5 — `tests/test_media_prep.py` + `conftest.py`
 
 | Order | Action |
 |------|--------|
-| 5.1 | `conftest.py` (new or shared): fixtures `ffmpeg_bin`, `synthetic_av_clip(tmp_path, fps, duration, hdr_tags=False)` using `ffmpeg -f lavfi -i testsrc2=size=320x240:rate=... -f lavfi -i sine=frequency=1000:duration=...` and appropriate `-t`. |
-| 5.2 | Implement one test class or module sections mapping 1:1 to traceability table above; use `unittest.mock.patch` on `subprocess.run` only where needed to assert cache short-circuit or zscale fallback. |
-| 5.3 | LUFS assertion: run measurement subprocess in test helper `_integrated_lufs(path) -> float`. |
-| 5.4 | Add `test_no_drawtext_in_filter_graphs` scanning string literals in `media_prep` module source. |
+| 5.1 | **`conftest.py`:** `pytest` hook or fixture that **`assert shutil.which("ffmpeg") and shutil.which("ffprobe")`** — no skip. |
+| 5.2 | Fixtures: `synthetic_av_clip` (testsrc2 + sine); `synthetic_video_only` (no audio, for b-roll); **`narration_wav` duration ≥ 3.0s** for LUFS tests. |
+| 5.3 | Tests: cache atomicity (tmp then final); `target_short_edge` portrait dimensions; `_denoise_voice` mock; `master_voice_audio` empty `sfx_cues`; HDR fallback without zscale (mock `_ffmpeg_has_filter`); grep no `drawtext`. |
 
 ## 5. Verification, Risks & Rollback
 
 ### Verification
-
-From repository root (matches `.agent-factory.yml` `test_command` and `.github/workflows/ci.yml`):
 
 ```bash
 uv sync --group dev
@@ -138,26 +120,18 @@ uv run pytest tests/test_media_prep.py -q
 uv run pytest -q
 ```
 
-Optional manual smoke (requires local FFmpeg):
-
-```bash
-uv run reel prep --input /path/to/clip.mp4
-```
-
 ### Risks & Mitigations
 
 | Risk | Mitigation |
 |------|------------|
-| **RF-01 not merged** | Rebase onto RF-01 branch before coding; schema/cli additions are additive only. |
-| **Auth / authorization** | Local subprocess only; no secrets or remote URLs. |
-| **CI missing FFmpeg** | Workflows are protected; document reliance on runner image; if CI fails, follow-up PR adds `apt` step (human unblocks workflows). |
-| **FFmpeg filter variance** | Probe `_ffmpeg_has_filter("zscale")` at runtime; HDR fallback branch covered in tests via mock. |
-| **External timeouts** | Subprocess timeouts; fail with `MediaPrepError` instead of hanging job. |
-| **Optional `deepfilternet-slim`** | Try/except import and runtime fallback to `afftdn`; CI does not install extra. |
-| **Backward compatibility** | New module and CLI subcommand only; RF-01 JSON schemas unchanged if `SourceClipInfo` fields are additive with defaults. |
-| **Cache invalidation** | `PROXY_NORM_VERSION` in hash; bump constant when filter graph changes. |
-| **Loudness measurement flake** | Wide ±1.5 LUFS band; use same sample rate (48 kHz) across fixtures. |
+| **HDR mis-handling** | No `tonemap` without full zscale chain; explicit bt709 **encoder** flags on all paths. |
+| **`colorspace` filter failures** | Banned on proxy path; `format=yuv420p` + metadata flags only for non-zscale HDR. |
+| **Cache corruption** | `.tmp.mp4` + `os.replace`; stream hashing avoids loading whole file into RAM. |
+| **`uv lock` breakage** | Empty `media` extra; denoise via hook + afftdn only. |
+| **LUFS −inf on short clips** | Tests use ≥ 3.0s narration; afade clamped for short audio. |
+| **CI without FFmpeg** | Fail loud in conftest (surfaces need for workflow ffmpeg install in follow-up). |
+| **Wrong scale axis** | `target_short_edge` + portrait vs landscape branch. |
 
 ### Rollback
 
-Revert the implementation PR on `main`. Delete `.cache/proxies/` locally if desired. No database or hosted state. Removing `media_prep.py` and reverting `pyproject.toml` / CLI additions restores prior behavior; proxies on disk are orphan files and safe to delete.
+Revert implementation PR; delete `.cache/proxies/` locally. No hosted state.
