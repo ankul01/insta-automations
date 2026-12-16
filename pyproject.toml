@@ -4,9 +4,11 @@ version = "0.1.0"
 description = "ReelManifest v3.0 schema, guardrail validator, and reel CLI (RF-01)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "numpy>=1.26",
     "pydantic>=2.7",
-    "typer>=0.12",
     "rich>=13.7",
+    "soundfile>=0.12",
+    "typer>=0.12",
 ]
 
 [project.optional-dependencies]
