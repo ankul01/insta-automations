@@ -7,19 +7,24 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 from typer.testing import CliRunner
 
 from reel_factory import captions, media_prep
 from reel_factory.cards import (
     cover_title_placement,
     dominant_color,
+    get_pip_rect,
     render_cover_jpg,
+    render_cta_png,
     render_flash_card_png,
     render_hook_badge_png,
 )
 from reel_factory.cli import app
 from reel_factory.render import (
     RenderError,
+    build_card_overlay_fade_filter,
+    build_card_overlay_input_argv,
     build_filter_complex,
     pip_overlay_position,
     render_reel,
@@ -374,8 +379,82 @@ def test_cli_render_invokes_engine() -> None:
 def test_pip_never_bottom_right() -> None:
     with pytest.raises(RenderError):
         pip_overlay_position("bottom_right", 1080, 1920, pip_w=280, pip_h=158)
-    x, y = pip_overlay_position("bottom_left", 1080, 1920, pip_w=280, pip_h=158)
-    assert x < 540 and y < 1920 - 280
+    rect = get_pip_rect("bottom_left")
+    x, y, w, h = pip_overlay_position("bottom_left", 1080, 1920)
+    assert x == rect.x1 and y == rect.y1
+    assert w == rect.x2 - rect.x1
+    assert x >= 60 and y >= 250 and y + h <= 1480
+
+
+def test_cta_overlay_fade_timing(tmp_path: Path) -> None:
+    fade = 0.2
+    start = 0.9
+    total = 2.0
+    cta = render_cta_png("@demo", "Follow")
+    png = tmp_path / "cta.png"
+    cta.save(png)
+    assert "-loop" in " ".join(build_card_overlay_input_argv(png, fade, total))
+    filt = build_card_overlay_fade_filter("[1:v]", start=start, fade_in_sec=fade, out_label="[f]")
+    assert f"st={start:.3f}" in filt
+    assert f"d={fade}" in filt
+
+    bg = tmp_path / "bg.mp4"
+    out = tmp_path / "out.mp4"
+    frame = tmp_path / "frame.png"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=540x960:d=2:r=30",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(bg),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    sample_t = start + fade + 0.1
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(bg),
+            *build_card_overlay_input_argv(png, fade, total),
+            "-filter_complex",
+            (
+                f"{build_card_overlay_fade_filter('[1:v]', start=start, fade_in_sec=fade, out_label='[f]')};"
+                f"[0:v][f]overlay=x=120:y=800:enable='gte(t,{start})':shortest=1[out]"
+            ),
+            "-map",
+            "[out]",
+            str(out),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{sample_t:.3f}",
+            "-i",
+            str(out),
+            "-frames:v",
+            "1",
+            str(frame),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    px = Image.open(frame).convert("RGB").getpixel((200, 850))
+    assert px != (0, 0, 0), "CTA region should be visible after fade completes"
 
 
 def test_pillow_kinetic_phrase_chunks() -> None:

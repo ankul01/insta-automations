@@ -121,8 +121,14 @@ def assemble_voice_bus(
         filters.append(
             f"[{i}:a]adelay={delay_ms}:all=1,apad=whole_dur={total_dur:.3f}[a{i}]"
         )
-    mix = "".join(f"[a{i}]" for i in range(len(segment_wavs)))
-    filters.append(f"{mix}amix=inputs={len(segment_wavs)}:duration=longest:dropout_transition=0[bus]")
+    if len(segment_wavs) == 1:
+        filters[0] = filters[0].replace("[a0]", "[bus]")
+    else:
+        mix = "".join(f"[a{i}]" for i in range(len(segment_wavs)))
+        filters.append(
+            f"{mix}amix=inputs={len(segment_wavs)}:duration=longest:"
+            f"dropout_transition=0:normalize=0[bus]"
+        )
 
     argv = [
         "ffmpeg",

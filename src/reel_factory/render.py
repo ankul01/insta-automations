@@ -17,7 +17,7 @@ from reel_factory.media_prep import (
     normalize_to_proxy,
     prep_speaker_av,
 )
-from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest, TimelineSegment
+from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest, SfxCue, TimelineSegment
 from reel_factory.validator import (
     output_timeline,
     reel_duration,
@@ -103,17 +103,22 @@ def pip_overlay_position(
     canvas_w: int,
     canvas_h: int,
     *,
-    pip_w: int,
-    pip_h: int,
-) -> tuple[int, int]:
-    margin = 48
-    if pip_position == "bottom_left":
-        return margin, canvas_h - pip_h - margin - 120
-    if pip_position == "top_left":
-        return margin, margin + 160
+    pip_w: int | None = None,
+    pip_h: int | None = None,
+) -> tuple[int, int, int, int]:
+    _ = pip_w, pip_h
     if pip_position == "bottom_right":
         raise RenderError("pip_position bottom_right is forbidden")
-    return 0, 0
+    scale = canvas_w / 1080.0
+    rect = cards.get_pip_rect(pip_position)
+    w = max(1, int((rect.x2 - rect.x1) * scale))
+    h = max(1, int((rect.y2 - rect.y1) * scale))
+    x = max(int(60 * scale), int(rect.x1 * scale))
+    y = max(int(250 * scale), int(rect.y1 * scale))
+    y2_lim = int(1480 * scale)
+    if y + h > y2_lim:
+        y = max(int(250 * scale), y2_lim - h)
+    return x, y, w, h
 
 
 def build_segment_video_filter(
@@ -129,10 +134,10 @@ def build_segment_video_filter(
     if framing_mode in {"framed_4x3_top_header", "standard_safe"}:
         box_w = canvas_w
         box_h = int(canvas_w * 3 / 4)  # horizontal 4:3 (e.g. 1080x810 at full canvas)
-        y_off = int(260 * canvas_h / 1920)
+        y_off = int(350 * canvas_h / 1920)
         base = (
             f"scale={box_w}:{box_h}:force_original_aspect_ratio=decrease,"
-            f"pad={canvas_w}:{canvas_h}:{0}:{y_off}:color=0x141418"
+            f"pad={canvas_w}:{canvas_h}:(ow-iw)/2:{y_off}:color=0x141418"
         )
     else:
         base = f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase,crop={canvas_w}:{canvas_h}"
@@ -180,8 +185,8 @@ def build_filter_complex(
         )
         parts.append(f"[v]trim=duration={dur:.3f},{vf}[seg{out_start:.2f}]")
         if seg.pip_position in {"bottom_left", "top_left"}:
-            px, py = pip_overlay_position(seg.pip_position, canvas_w, canvas_h, pip_w=280, pip_h=158)
-            parts.append(f"[pip]scale=280:158[ps];[seg{out_start:.2f}][ps]overlay=x={px}:y={py}[segpip]")
+            px, py, pw, ph = pip_overlay_position(seg.pip_position, canvas_w, canvas_h)
+            parts.append(f"[pip]scale={pw}:{ph}[ps];[seg{out_start:.2f}][ps]overlay=x={px}:y={py}[segpip]")
     for rw in manifest.rewinds:
         parts.append(build_rewind_filter(rw.at_sec, rw.duration_sec))
     cta_start = resolve_cta_start(manifest)
@@ -342,6 +347,44 @@ def _speaker_sync_start(
     return min(max(0.0, out_start), analysis.primary_clip.duration)
 
 
+def _clamp_speaker_sync(sync: float, duration: float, primary_duration: float) -> float:
+    sync = min(max(0.0, sync), primary_duration)
+    max_sync = max(0.0, primary_duration - duration)
+    return min(sync, max_sync)
+
+
+def _hook_window_end(manifest: ReelManifest) -> float:
+    timeline = output_timeline(manifest.segments)
+    if not timeline:
+        return 3.0
+    _seg, _start, end0 = timeline[0]
+    return min(3.0, end0)
+
+
+def _voice_sfx_cues(manifest: ReelManifest) -> list[SfxCue]:
+    cues = list(manifest.sfx_cues)
+    seen = {(c.at_sec, c.kind) for c in cues}
+    for rw in manifest.rewinds:
+        key = (rw.at_sec, rw.sfx)
+        if key in seen:
+            continue
+        cues.append(SfxCue(at_sec=rw.at_sec, kind=rw.sfx, gain_db=-16.0))
+        seen.add(key)
+    return cues
+
+
+def build_card_overlay_input_argv(path: Path, fade_in_sec: float, total_dur: float) -> list[str]:
+    if fade_in_sec > 0:
+        return ["-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(path)]
+    return ["-i", str(path)]
+
+
+def build_card_overlay_fade_filter(
+    in_label: str, *, start: float, fade_in_sec: float, out_label: str
+) -> str:
+    return f"{in_label}format=rgba,fade=t=in:st={start:.3f}:d={fade_in_sec}:alpha=1{out_label}"
+
+
 def _render_segment_mp4(
     seg: TimelineSegment,
     *,
@@ -397,22 +440,32 @@ def _render_segment_mp4(
         meta = broll_index.clips[seg.broll_clip_id]
         src = _resolve_media_path(meta.source_path, media_root=media_root)
         proxy = normalize_to_proxy(src)
-        trim = prep_speaker_av(proxy, scratch / f"trim_{seg_idx}.mp4", start=seg.start, end=seg.end)
-        src_for_vf = trim
+        broll_trim = prep_speaker_av(
+            proxy, scratch / f"trim_{seg_idx}.mp4", start=seg.start, end=seg.end
+        )
+        primary = _resolve_media_path(analysis.primary_clip.source_path, media_root=media_root)
+        primary_proxy = normalize_to_proxy(primary)
+        _, out_start, _ = output_timeline(manifest.segments)[seg_idx]
+        sync = _clamp_speaker_sync(
+            _speaker_sync_start(seg, analysis, out_start),
+            duration,
+            analysis.primary_clip.duration,
+        )
+        voice_trim = prep_speaker_av(
+            primary_proxy,
+            scratch / f"voice_{seg_idx}.mp4",
+            start=sync,
+            end=sync + duration,
+        )
+        src_for_vf = broll_trim
         if seg.pip_position in {"bottom_left", "top_left"}:
-            primary = _resolve_media_path(analysis.primary_clip.source_path, media_root=media_root)
-            primary_proxy = normalize_to_proxy(primary)
-            _, out_start, _ = output_timeline(manifest.segments)[seg_idx]
-            sync = _speaker_sync_start(seg, analysis, out_start)
             pip_trim = prep_speaker_av(
                 primary_proxy,
                 scratch / f"pip_{seg_idx}.mp4",
                 start=sync,
-                end=min(sync + duration, analysis.primary_clip.duration),
+                end=sync + duration,
             )
-            px, py = pip_overlay_position(
-                seg.pip_position, canvas_w, canvas_h, pip_w=int(280 * canvas_w / 1080), pip_h=int(158 * canvas_h / 1920)
-            )
+            px, py, pw, ph = pip_overlay_position(seg.pip_position, canvas_w, canvas_h)
             vf_main = build_segment_video_filter(
                 seg,
                 canvas_w=canvas_w,
@@ -422,8 +475,8 @@ def _render_segment_mp4(
                 duration_sec=duration,
             )
             filter_complex = (
-                f"[0:v]{vf_main}[base];[1:v]scale={int(280 * canvas_w / 1080)}:"
-                f"{int(158 * canvas_h / 1920)}[pip];[base][pip]overlay=x={px}:y={py}[vout]"
+                f"[0:v]{vf_main}[base];[1:v]scale={pw}:{ph}[pip];"
+                f"[base][pip]overlay=x={px}:y={py}[vout]"
             )
             pip_vout = scratch / f"pip_vout_{seg_idx}.mp4"
             _run_ffmpeg(
@@ -432,7 +485,7 @@ def _render_segment_mp4(
                     "-hide_banner",
                     "-y",
                     "-i",
-                    str(trim),
+                    str(broll_trim),
                     "-i",
                     str(pip_trim),
                     "-filter_complex",
@@ -450,10 +503,40 @@ def _render_segment_mp4(
             )
             return _mux_video_with_audio(
                 pip_vout,
-                pip_trim,
+                voice_trim,
                 out_seg,
                 duration_sec=duration,
             )
+
+    vf = build_segment_video_filter(
+        seg,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+        framing_mode=manifest.framing_mode,
+        micro_zoom=seg.micro_zoom,
+        duration_sec=duration,
+    )
+    if seg.type in {"broll", "montage_broll"}:
+        seg_v = scratch / f"broll_v_{seg_idx}.mp4"
+        _run_ffmpeg(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-y",
+                "-i",
+                str(src_for_vf),
+                "-vf",
+                vf,
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                str(seg_v),
+            ],
+            context="broll segment video",
+        )
+        return _mux_video_with_audio(seg_v, voice_trim, out_seg, duration_sec=duration)
 
     _run_ffmpeg(
         [
@@ -463,14 +546,7 @@ def _render_segment_mp4(
             "-i",
             str(src_for_vf),
             "-vf",
-            build_segment_video_filter(
-                seg,
-                canvas_w=canvas_w,
-                canvas_h=canvas_h,
-                framing_mode=manifest.framing_mode,
-                micro_zoom=seg.micro_zoom,
-                duration_sec=duration,
-            ),
+            vf,
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -496,13 +572,13 @@ def _apply_rewinds_inplace(video_path: Path, manifest: ReelManifest, scratch: Pa
     parts: list[str] = [f"[0:v]split={n + 1}[main]{split_labels}"]
     last = "[main]"
     for i, rw in enumerate(manifest.rewinds):
+        s = rw.at_sec
+        e = rw.at_sec + rw.duration_sec
         parts.append(
-            f"[rv{i}]trim=start={rw.at_sec}:end={rw.at_sec + rw.duration_sec},"
-            f"setpts=PTS-STARTPTS,reverse[r{i}]"
+            f"[rv{i}]trim=start={s}:end={e},reverse,setpts=PTS-STARTPTS+{s:.3f}/TB[r{i}]"
         )
         parts.append(
-            f"{last}[r{i}]overlay=enable='between(t,{rw.at_sec:.3f},"
-            f"{rw.at_sec + rw.duration_sec:.3f})'[v{i}]"
+            f"{last}[r{i}]overlay=enable='between(t,{s:.3f},{e:.3f})':eof_action=pass[v{i}]"
         )
         last = f"[v{i}]"
     _run_ffmpeg(
@@ -552,37 +628,51 @@ def _apply_card_overlays(
     scale = canvas_w / 1080.0
     overlays: list[_TimedOverlay] = []
 
-    hook = cards.render_hook_badge_png(manifest.hook_badge_text)
+    hook_end = _hook_window_end(manifest)
+    hook = cards.scale_hook_badge(cards.render_hook_badge_png(manifest.hook_badge_text), scale)
     hook_path = scratch / "hook.png"
     hook.save(hook_path)
     overlays.append(
         _TimedOverlay(
             hook_path,
             0.0,
-            reel_duration(manifest),
-            _scale_int(40, scale),
-            _scale_int(40, scale),
+            hook_end,
+            max(int(60 * scale), _scale_int(60, scale)),
+            max(int(250 * scale), _scale_int(250, scale)),
         )
     )
 
     if manifest.framing_mode in {"framed_4x3_top_header", "standard_safe"}:
-        header = cards.render_top_header_png(manifest.top_header_text, canvas_w)
+        header_h = max(80, int(100 * scale))
+        header = cards.render_top_header_png(
+            manifest.top_header_text, canvas_w, band_height=header_h
+        )
         header_path = scratch / "header.png"
         header.save(header_path)
         overlays.append(
-            _TimedOverlay(header_path, 0.0, reel_duration(manifest), 0, _scale_int(80, scale))
+            _TimedOverlay(
+                header_path,
+                0.0,
+                reel_duration(manifest),
+                0,
+                max(int(250 * scale), _scale_int(250, scale)),
+            )
         )
 
     for i, overlay in enumerate(manifest.overlays):
         if overlay.type == "flash_card":
             rect = overlay.rect
-            w = _scale_int((rect.x2 - rect.x1) if rect else canvas_w, 1.0)
-            h = _scale_int((rect.y2 - rect.y1) if rect else canvas_h, 1.0)
+            if rect:
+                w = _scale_int(rect.x2 - rect.x1, scale)
+                h = _scale_int(rect.y2 - rect.y1, scale)
+                x = _scale_int(rect.x1, scale)
+                y = _scale_int(rect.y1, scale)
+            else:
+                w, h = canvas_w, canvas_h
+                x, y = 0, 0
             img = cards.render_flash_card_png(overlay.text, (max(w, 1), max(h, 1)))
             png = scratch / f"overlay_{i}.png"
             img.save(png)
-            x = _scale_int(rect.x1, scale) if rect else _scale_int(60, scale)
-            y = _scale_int(rect.y1, scale) if rect else _scale_int(320, scale)
             overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
         elif overlay.type == "cta":
             img = cards.render_cta_png(overlay.handle, overlay.tagline)
@@ -596,19 +686,31 @@ def _apply_card_overlays(
             x = _scale_int(overlay.rect.x1, scale) if overlay.rect else _scale_int(120, scale)
             y = _scale_int(overlay.rect.y1, scale) if overlay.rect else _scale_int(1200, scale)
             overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
-        else:
-            card_w = _scale_int(640, scale)
-            card_h = _scale_int(380, scale)
+        elif overlay.type == "info_card":
+            rect = overlay.rect
+            if rect:
+                card_w = _scale_int(rect.x2 - rect.x1, scale)
+                card_h = _scale_int(rect.y2 - rect.y1, scale)
+                x = _scale_int(rect.x1, scale)
+                y = _scale_int(rect.y1, scale)
+            else:
+                card_w = _scale_int(640, scale)
+                card_h = _scale_int(380, scale)
+                x = _scale_int(100, scale)
+                y = _scale_int(320, scale)
+            card_w = max(1, card_w)
+            card_h = max(1, card_h)
             layers = cards.render_info_card_layers(
                 overlay.title,
                 [b.text for b in overlay.bullets],
-                (max(card_w, 1), max(card_h, 1)),
+                (card_w, card_h),
             )
+            inner_scale = card_w / 640.0
             bg_path = scratch / f"overlay_{i}_bg.png"
             layers.background.save(bg_path)
-            x = _scale_int(overlay.rect.x1, scale) if overlay.rect else _scale_int(100, scale)
-            y = _scale_int(overlay.rect.y1, scale) if overlay.rect else _scale_int(320, scale)
             overlays.append(_TimedOverlay(bg_path, overlay.start, overlay.end, x, y))
+            row_step = max(24, int(72 * inner_scale))
+            bullet_top = max(8, int(90 * inner_scale))
             for bi, bullet in enumerate(overlay.bullets):
                 if bi >= len(layers.bullets):
                     break
@@ -619,8 +721,8 @@ def _apply_card_overlays(
                         bullet_path,
                         bullet.start,
                         bullet.end,
-                        x + _scale_int(8, scale),
-                        y + _scale_int(90 + bi * 72, scale),
+                        x + max(1, int(8 * inner_scale)),
+                        y + bullet_top + bi * row_step,
                     )
                 )
 
@@ -629,7 +731,7 @@ def _apply_card_overlays(
         if scale != 1.0:
             cta_img = cta_img.resize(
                 (_scale_int(cta_img.size[0], scale), _scale_int(cta_img.size[1], scale)),
-                resample=3,
+                resample=Image.Resampling.LANCZOS,
             )
         cta_path = scratch / "manifest_cta.png"
         cta_img.save(cta_path)
@@ -649,7 +751,7 @@ def _apply_card_overlays(
         return video_path
 
     out = scratch / "overlaid.mp4"
-    inputs = [video_path, *[o.path for o in overlays]]
+    total_dur = reel_duration(manifest)
     last = "[0:v]"
     filters: list[str] = []
     for idx, item in enumerate(overlays, start=1):
@@ -659,17 +761,24 @@ def _apply_card_overlays(
         if item.fade_in_sec > 0:
             faded = f"[ovfade{idx}]"
             filters.append(
-                f"{src_label}format=rgba,fade=t=in:st=0:d={item.fade_in_sec}:alpha=1{faded}"
+                build_card_overlay_fade_filter(
+                    src_label,
+                    start=item.start,
+                    fade_in_sec=item.fade_in_sec,
+                    out_label=faded,
+                )
             )
             src_label = faded
+        shortest = ":shortest=1" if item.fade_in_sec > 0 else ""
         filters.append(
-            f"{last}{src_label}overlay=x={item.x}:y={item.y}:enable='{enable}'{label}"
+            f"{last}{src_label}overlay=x={item.x}:y={item.y}:enable='{enable}'"
+            f"{shortest}{label}"
         )
         last = label
 
-    argv: list[str] = ["ffmpeg", "-hide_banner", "-y"]
-    for inp in inputs:
-        argv.extend(["-i", str(inp)])
+    argv: list[str] = ["ffmpeg", "-hide_banner", "-y", "-i", str(video_path)]
+    for item in overlays:
+        argv.extend(build_card_overlay_input_argv(item.path, item.fade_in_sec, total_dur))
     argv.extend(
         [
             "-filter_complex",
@@ -691,7 +800,15 @@ def _apply_card_overlays(
     return out
 
 
-def _mux_av(video_path: Path, audio_path: Path, out_path: Path) -> None:
+def _mux_av(
+    video_path: Path,
+    audio_path: Path,
+    out_path: Path,
+    *,
+    mode: Literal["preview", "final"] = "final",
+) -> None:
+    preset = "veryfast" if mode == "preview" else "medium"
+    crf = "23" if mode == "preview" else "17"
     _run_ffmpeg(
         [
             "ffmpeg",
@@ -707,6 +824,10 @@ def _mux_av(video_path: Path, audio_path: Path, out_path: Path) -> None:
             "1:a",
             "-c:v",
             "libx264",
+            "-preset",
+            preset,
+            "-crf",
+            crf,
             "-pix_fmt",
             "yuv420p",
             "-color_primaries",
@@ -715,6 +836,8 @@ def _mux_av(video_path: Path, audio_path: Path, out_path: Path) -> None:
             "bt709",
             "-colorspace",
             "bt709",
+            "-movflags",
+            "+faststart+write_colr",
             "-r",
             "30",
             "-c:a",
@@ -791,13 +914,13 @@ def render_reel(
         analysis,
         segment_paths,
         scratch,
-        sfx_cues=manifest.sfx_cues,
+        sfx_cues=_voice_sfx_cues(manifest),
         sfx_dir=sfx,
     )
 
     if mode == "preview":
         preview_path = _safe_reel_artifact(work, reel_id, f"{reel_id}_preview.mp4")
-        _mux_av(captioned, mastered, preview_path)
+        _mux_av(captioned, mastered, preview_path, mode="preview")
         return RenderOutputs(
             reel_id=reel_id,
             preview_mp4=preview_path,
@@ -810,7 +933,7 @@ def render_reel(
 
     export.mkdir(parents=True, exist_ok=True)
     final_path = _safe_export_path(export, reel_id, f"{reel_id}_final.mp4")
-    _mux_av(captioned, mastered, final_path)
+    _mux_av(captioned, mastered, final_path, mode="final")
     words = captions.map_words_to_output_timeline(analysis, manifest)
     srt_path = captions.export_srt(words, _safe_export_path(export, reel_id, f"{reel_id}.srt"))
     cards_path = captions.export_cards_txt(

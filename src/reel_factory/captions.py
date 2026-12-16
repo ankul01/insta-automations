@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from reel_factory.cards import load_font
 from reel_factory.schema import AnalysisResult, ReelManifest, WordTiming
@@ -71,7 +71,23 @@ def export_cards_txt(manifest: ReelManifest, out_path: Path) -> Path:
         f"hook_badge={manifest.hook_badge_text}",
     ]
     for overlay in manifest.overlays:
-        lines.append(f"overlay:{overlay.type}:{overlay.start:.3f}-{overlay.end:.3f}")
+        if overlay.type == "flash_card":
+            lines.append(
+                f"overlay:flash_card:{overlay.start:.3f}-{overlay.end:.3f}:{overlay.text}"
+            )
+        elif overlay.type == "info_card":
+            lines.append(
+                f"overlay:info_card:{overlay.start:.3f}-{overlay.end:.3f}:{overlay.title}"
+            )
+            for bullet in overlay.bullets:
+                lines.append(f"  bullet:{bullet.text}:{bullet.start:.3f}-{bullet.end:.3f}")
+        elif overlay.type == "cta":
+            lines.append(
+                f"overlay:cta:{overlay.start:.3f}-{overlay.end:.3f}:"
+                f"{overlay.handle}:{overlay.tagline}"
+            )
+    if manifest.cta is not None:
+        lines.append(f"cta:{manifest.cta.handle}:{manifest.cta.tagline}")
     for hi in manifest.caption_highlights:
         lines.append(f"highlight:{hi.text}:{hi.start:.3f}-{hi.end:.3f}")
     out = Path(out_path)
@@ -87,9 +103,11 @@ def map_words_to_output_timeline(
     timeline = output_timeline(manifest.segments)
     mapped: list[WordTiming] = []
 
-    for _seg_idx, (seg, out_start, out_end) in enumerate(timeline):
+    for seg_idx, (seg, out_start, out_end) in enumerate(timeline):
         if seg.type == "speaker":
-            audio_start = out_start - seg.j_cut_lead_sec
+            audio_start = out_start
+            if seg_idx > 0:
+                audio_start = out_start - seg.j_cut_lead_sec
             for word in analysis.words:
                 if word.end <= seg.start or word.start >= seg.end:
                     continue
@@ -206,25 +224,68 @@ def pip_bottom_left_active_segments(manifest: ReelManifest) -> list[tuple[float,
     return spans
 
 
+def _wrap_phrase_lines(
+    words: list[WordTiming],
+    *,
+    font: ImageFont.FreeTypeFont,
+    em_font: ImageFont.FreeTypeFont,
+    highlights: set[str],
+    max_width: int,
+) -> list[list[tuple[WordTiming, ImageFont.FreeTypeFont]]]:
+    lines: list[list[tuple[WordTiming, ImageFont.FreeTypeFont]]] = []
+    current: list[tuple[WordTiming, ImageFont.FreeTypeFont]] = []
+    current_w = 0
+    pad = 16
+    dummy = Image.new("RGBA", (1, 1))
+    draw = ImageDraw.Draw(dummy)
+    inner = max(32, max_width - pad * 2)
+
+    def _font_for(word: WordTiming) -> ImageFont.FreeTypeFont:
+        use_em = word.word.strip(".,!?").lower() in highlights
+        return em_font if use_em else font
+
+    for word in words:
+        f = _font_for(word)
+        piece = word.word + " "
+        pw = int(draw.textbbox((0, 0), piece, font=f)[2])
+        if current and current_w + pw > inner:
+            lines.append(current)
+            current = []
+            current_w = 0
+        current.append((word, f))
+        current_w += pw
+    if current:
+        lines.append(current)
+    return lines or [[]]
+
+
 def _render_phrase_png(
     words: list[WordTiming],
     highlights: set[str],
     width: int,
+    *,
+    scale: float = 1.0,
 ) -> Image.Image:
-    font = load_font("sans_bold", max(22, width // 28))
-    em_font = load_font("serif_italic", max(22, width // 28))
-    pad = 16
-    img = Image.new("RGBA", (width, 120), (0, 0, 0, 0))
+    font_size = max(14, int(42 * scale))
+    font = load_font("sans_bold", font_size)
+    em_font = load_font("serif_italic", font_size)
+    pad = max(8, int(16 * scale))
+    line_rows = _wrap_phrase_lines(
+        words, font=font, em_font=em_font, highlights=highlights, max_width=width
+    )
+    line_h = font_size + max(4, int(6 * scale))
+    height = max(line_h + pad * 2, pad * 2 + line_h * len(line_rows))
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    x = pad
     y = pad
-    for word in words:
-        use_em = word.word.strip(".,!?").lower() in highlights
-        f = em_font if use_em else font
-        draw.text((x, y), word.word + " ", fill=(248, 244, 236, 255), font=f)
-        x += int(f.getlength(word.word + " "))
-    bbox = img.getbbox() or (0, 0, width, 80)
-    return img.crop((0, 0, width, min(120, bbox[3] + pad)))
+    for row in line_rows:
+        x = pad
+        for word, f in row:
+            draw.text((x, y), word.word + " ", fill=(248, 244, 236, 255), font=f)
+            x += int(f.getlength(word.word + " "))
+        y += line_h
+    bbox = img.getbbox() or (0, 0, width, line_h)
+    return img.crop((0, 0, width, min(height, bbox[3] + pad)))
 
 
 def _ensure_ffmpeg() -> None:
@@ -306,9 +367,11 @@ def render_kinetic_captions(
     canvas_w, canvas_h = int(wh[0]), int(wh[1])
     scale = canvas_w / 1080.0
     y1, _y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
-    overlay_w = min(canvas_w - _CAP_X_MIN * 2, int((_CAP_X_MAX - _CAP_X_MIN) * scale))
+    cap_x_min = int(_CAP_X_MIN * scale)
+    cap_x_max = int(_CAP_X_MAX * scale)
+    overlay_w = int((_CAP_X_MAX - _CAP_X_MIN) * scale)
     pip_spans = pip_bottom_left_active_segments(manifest)
-    pip_w = int(280 * scale)
+    pip_rect_w = int(280 * scale)
 
     scratch = out_path.parent / "_caption_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -320,17 +383,17 @@ def render_kinetic_captions(
             continue
         if not phrase_enabled_on_timeline(chunk[0].start, chunk[-1].end, flash_windows=flash_windows):
             continue
+        x = cap_x_min
+        for p0, p1 in pip_spans:
+            if chunk[0].start < p1 and chunk[-1].end > p0:
+                x = max(x, pip_rect_w + int(72 * scale))
+        chunk_w = min(overlay_w, max(32, cap_x_max - x))
         png_path = scratch / f"cap_{idx}.png"
-        img = _render_phrase_png(chunk, highlights, overlay_w)
+        img = _render_phrase_png(chunk, highlights, chunk_w, scale=scale)
         img.save(png_path)
         inputs.append(png_path)
         in_idx = len(inputs) - 1
-        x = int(_CAP_X_MIN * scale)
         y = y1
-        for p0, p1 in pip_spans:
-            if chunk[0].start < p1 and chunk[-1].end > p0:
-                x = max(x, pip_w + int(72 * scale))
-                y = max(0, y1 - int(140 * scale))
         enable = f"between(t,{chunk[0].start:.3f},{chunk[-1].end:.3f})"
         out_label = f"[vcap{idx}]"
         filters.append(

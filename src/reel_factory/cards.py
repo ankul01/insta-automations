@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from reel_factory.schema import OverlayRect
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FONT_DIR = _REPO_ROOT / "assets" / "fonts"
@@ -72,11 +74,28 @@ def measure_mixed_emphasis(
     )
 
 
-def render_top_header_png(text: str, width: int) -> Image.Image:
-    font_size = max(28, width // 24)
+def get_pip_rect(pip_position: str) -> OverlayRect:
+    """Canonical PiP rectangle on a 1080×1920 canvas (RF-05 aligned)."""
+    if pip_position == "bottom_left":
+        return OverlayRect(x1=60, y1=1080, x2=340, y2=1360)
+    if pip_position == "top_left":
+        return OverlayRect(x1=60, y1=260, x2=340, y2=540)
+    raise ValueError(f"unsupported pip_position: {pip_position}")
+
+
+def scale_hook_badge(img: Image.Image, scale: float) -> Image.Image:
+    if scale == 1.0:
+        return img
+    w = max(1, int(img.width * scale))
+    h = max(1, int(img.height * scale))
+    return img.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def render_top_header_png(text: str, width: int, *, band_height: int = 100) -> Image.Image:
+    font_size = max(22, min(width // 24, band_height - 16))
     font = load_font("sans_bold", font_size)
-    pad = 24
-    img = Image.new("RGBA", (width, font_size + pad * 2), (0, 0, 0, 0))
+    img = Image.new("RGBA", (width, band_height), (0, 0, 0, 0))
+    pad = max(8, (band_height - font_size) // 2)
     draw = ImageDraw.Draw(img)
     bbox = draw.textbbox((0, 0), text, font=font)
     tw = bbox[2] - bbox[0]
@@ -136,19 +155,23 @@ def render_info_card_layers(
     size: tuple[int, int],
 ) -> InfoCardLayers:
     w, h = size
+    ref_w = 640
+    scale = w / ref_w if ref_w else 1.0
+    pad = max(8, int(32 * scale))
+    title_font = load_font("sans_bold", max(14, int(28 * scale)))
+    bullet_font = load_font("sans_bold", max(12, int(24 * scale)))
+    row_h = max(32, int(64 * scale))
     bg = Image.new("RGBA", (w, h), _INFO_CREAM)
-    title_font = load_font("sans_bold", max(28, w // 26))
-    bullet_font = load_font("sans_bold", max(24, w // 30))
     draw = ImageDraw.Draw(bg)
-    draw.text((32, 24), title, fill=(40, 36, 32, 255), font=title_font)
+    draw.text((pad, pad), title, fill=(40, 36, 32, 255), font=title_font)
     bullet_imgs: list[Image.Image] = []
-    y = 90
+    bullet_top = pad + int(56 * scale)
     for bullet in bullets:
-        layer = Image.new("RGBA", (w - 48, 64), (0, 0, 0, 0))
+        layer = Image.new("RGBA", (max(1, w - pad * 2), row_h), (0, 0, 0, 0))
         bd = ImageDraw.Draw(layer)
-        bd.text((8, 8), f"• {bullet}", fill=(50, 45, 40, 255), font=bullet_font)
+        bd.text((int(8 * scale), int(8 * scale)), f"• {bullet}", fill=(50, 45, 40, 255), font=bullet_font)
         bullet_imgs.append(layer)
-        y += 72
+    _ = bullet_top
     return InfoCardLayers(background=bg, bullets=bullet_imgs)
 
 
@@ -181,23 +204,49 @@ def cover_title_placement(title: str, canvas_width: int = 1080) -> CoverTitlePla
     return CoverTitlePlacement(y_center=y_top + th // 2)
 
 
+def _wrap_title_lines(title: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
+    words = title.split()
+    if not words:
+        return [title]
+    lines: list[str] = []
+    current: list[str] = []
+    dummy = Image.new("RGBA", (1, 1))
+    draw = ImageDraw.Draw(dummy)
+    for word in words:
+        trial = " ".join(current + [word]) if current else word
+        if draw.textbbox((0, 0), trial, font=font)[2] > max_width and current:
+            lines.append(" ".join(current))
+            current = [word]
+        else:
+            current.append(word)
+    if current:
+        lines.append(" ".join(current))
+    return lines
+
+
 def render_cover_jpg(frame_path: Path, title: str, out_path: Path) -> Path:
     base = Image.open(frame_path).convert("RGB")
-    base = base.resize((1080, 1920), Image.Resampling.LANCZOS)
-    draw = ImageDraw.Draw(base)
+    base = ImageOps.fit(base, (1080, 1920), method=Image.Resampling.LANCZOS)
     font = load_font("sans_bold", 52)
     placement = cover_title_placement(title)
-    bbox = draw.textbbox((0, 0), title, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    x = (1080 - tw) // 2
-    y = placement.y_center - th // 2
+    lines = _wrap_title_lines(title, font, 960)
+    line_h = font.getbbox("Ay")[3] - font.getbbox("Ay")[1]
+    block_h = line_h * len(lines) + max(0, len(lines) - 1) * 6
+    y = placement.y_center - block_h // 2
     shadow = Image.new("RGBA", base.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
-    sd.text((x + 2, y + 2), title, fill=(0, 0, 0, 160), font=font)
+    for i, line in enumerate(lines):
+        tw = sd.textbbox((0, 0), line, font=font)[2]
+        x = (1080 - tw) // 2
+        ly = y + i * (line_h + 6)
+        sd.text((x + 2, ly + 2), line, fill=(0, 0, 0, 160), font=font)
     base = Image.alpha_composite(base.convert("RGBA"), shadow).convert("RGB")
     draw = ImageDraw.Draw(base)
-    draw.text((x, y), title, fill=(255, 252, 245), font=font)
+    for i, line in enumerate(lines):
+        tw = draw.textbbox((0, 0), line, font=font)[2]
+        x = (1080 - tw) // 2
+        ly = y + i * (line_h + 6)
+        draw.text((x, ly), line, fill=(255, 252, 245), font=font)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     base.save(out, format="JPEG", quality=90, optimize=True)
