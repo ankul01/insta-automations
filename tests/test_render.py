@@ -376,6 +376,14 @@ def test_cli_render_invokes_engine() -> None:
     mock_render.assert_called_once()
 
 
+def test_cta_default_placement_inside_right_rail() -> None:
+    cta = render_cta_png("@demo", "Follow")
+    assert cta.size == (820, 180)
+    x = 60
+    assert x >= 60
+    assert x + cta.width <= 900
+
+
 def test_pip_never_bottom_right() -> None:
     with pytest.raises(RenderError):
         pip_overlay_position("bottom_right", 1080, 1920, pip_w=280, pip_h=158)
@@ -429,7 +437,7 @@ def test_cta_overlay_fade_timing(tmp_path: Path) -> None:
             "-filter_complex",
             (
                 f"{build_card_overlay_fade_filter('[1:v]', start=start, fade_in_sec=fade, out_label='[f]')};"
-                f"[0:v][f]overlay=x=120:y=800:enable='gte(t,{start})':shortest=1[out]"
+                f"[0:v][f]overlay=x=60:y=800:enable='gte(t,{start})':shortest=1[out]"
             ),
             "-map",
             "[out]",

@@ -176,7 +176,7 @@ def render_info_card_layers(
 
 
 def render_cta_png(handle: str, tagline: str) -> Image.Image:
-    w, h = 880, 180
+    w, h = 820, 180
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     handle_font = load_font("sans_bold", 40)

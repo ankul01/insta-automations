@@ -643,7 +643,7 @@ def _apply_card_overlays(
     )
 
     if manifest.framing_mode in {"framed_4x3_top_header", "standard_safe"}:
-        header_h = max(80, int(100 * scale))
+        header_h = max(40, int(100 * scale))
         header = cards.render_top_header_png(
             manifest.top_header_text, canvas_w, band_height=header_h
         )
@@ -683,7 +683,7 @@ def _apply_card_overlays(
                 )
             png = scratch / f"overlay_{i}.png"
             img.save(png)
-            x = _scale_int(overlay.rect.x1, scale) if overlay.rect else _scale_int(120, scale)
+            x = _scale_int(overlay.rect.x1, scale) if overlay.rect else _scale_int(60, scale)
             y = _scale_int(overlay.rect.y1, scale) if overlay.rect else _scale_int(1200, scale)
             overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
         elif overlay.type == "info_card":
@@ -741,7 +741,7 @@ def _apply_card_overlays(
                 cta_path,
                 cta_start,
                 reel_duration(manifest),
-                _scale_int(120, scale),
+                _scale_int(60, scale),
                 _scale_int(1200, scale),
                 fade_in_sec=manifest.cta.fade_in_sec,
             )

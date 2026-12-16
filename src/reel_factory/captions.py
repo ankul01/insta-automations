@@ -366,7 +366,7 @@ def render_kinetic_captions(
     wh = wh_raw.split(",")
     canvas_w, canvas_h = int(wh[0]), int(wh[1])
     scale = canvas_w / 1080.0
-    y1, _y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
+    y1, y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
     cap_x_min = int(_CAP_X_MIN * scale)
     cap_x_max = int(_CAP_X_MAX * scale)
     overlay_w = int((_CAP_X_MAX - _CAP_X_MIN) * scale)
@@ -393,7 +393,7 @@ def render_kinetic_captions(
         img.save(png_path)
         inputs.append(png_path)
         in_idx = len(inputs) - 1
-        y = y1
+        y = min(y1, max(int(250 * scale), y2 - img.height))
         enable = f"between(t,{chunk[0].start:.3f},{chunk[-1].end:.3f})"
         out_label = f"[vcap{idx}]"
         filters.append(
