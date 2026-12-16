@@ -60,9 +60,10 @@ def _run_subprocess(
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MediaPrepError(f"{context} failed") from exc
     if proc.returncode != 0:
-        stderr_tail = "\n".join(
-            line for line in (proc.stderr or "").splitlines()[-8:] if line.strip()
-        )
+        err_lines = [line for line in (proc.stderr or "").splitlines() if line.strip()]
+        stderr_tail = "\n".join(err_lines[-4:])
+        if stderr_tail:
+            stderr_tail = stderr_tail[-400:]
         detail = f"{context} failed"
         if stderr_tail:
             detail = f"{detail}: {stderr_tail}"
