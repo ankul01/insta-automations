@@ -25,12 +25,16 @@ class PauseWindow(BaseModel):
 
     start: float
     end: float
+    duration: float | None = None
 
 
 class FaceMetrics(BaseModel):
     model_config = _MODEL_CONFIG
 
     chin_y_p95: float | None = None
+    safe_y_min: float = 250.0
+    frame_width: int = 1080
+    frame_height: int = 1920
 
 
 class SourceClipInfo(BaseModel):
@@ -55,13 +59,17 @@ class AnalysisResult(BaseModel):
     face: FaceMetrics = Field(default_factory=FaceMetrics)
     pauses: list[PauseWindow] = Field(default_factory=list)
     safe_y_min: float = 250.0
+    input_fingerprint: str | None = None
 
 
 class BrollClipMeta(BaseModel):
     model_config = _MODEL_CONFIG
 
+    clip_id: str | None = None
     source_path: str
     duration: float
+    sha256: str | None = None
+    filename: str | None = None
     keywords: list[str] = Field(default_factory=list)
     best_start: float = 0.0
     best_end: float | None = None
