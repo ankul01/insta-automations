@@ -31,6 +31,7 @@ from reel_factory.schema import (
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
 EXTRACT_WAV_TIMEOUT_SEC = 120
 SILENCE_DETECT_TIMEOUT_SEC = 60
+FACE_LANDMARKER_DOWNLOAD_TIMEOUT_SEC = 60
 FACE_LANDMARKER_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
     "face_landmarker/float16/1/face_landmarker.task"
@@ -355,29 +356,32 @@ class MediaPipeChinDetector:
             cap = cv2.VideoCapture(str(video_path))
             if not cap.isOpened():
                 return samples
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            if fps is None or fps <= 0:
-                fps = 30.0
-            frame_interval = max(1, round(fps * 0.5))
-            frame_idx = 0
-            sampled = 0
-            timestamp_ms = 0
-            while sampled < 240:
-                ok, frame_bgr = cap.read()
-                if not ok:
-                    break
-                if frame_idx % frame_interval == 0:
-                    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                    result = landmarker.detect_for_video(mp_image, timestamp_ms)
-                    timestamp_ms += int(1000.0 / fps)
-                    if result.face_landmarks:
-                        chin = result.face_landmarks[0][152]
-                        y_px = int(chin.y * 1920)
-                        samples.append(float(y_px))
-                    sampled += 1
-                frame_idx += 1
-            cap.release()
+            try:
+                fps = cap.get(cv2.CAP_PROP_FPS)
+                if fps is None or fps <= 0:
+                    fps = 30.0
+                frame_interval = max(1, round(fps * 0.5))
+                frame_idx = 0
+                sampled = 0
+                timestamp_ms = 0
+                frame_delta_ms = max(1, int(1000.0 / fps))
+                while sampled < 240:
+                    ok, frame_bgr = cap.read()
+                    if not ok:
+                        break
+                    if frame_idx % frame_interval == 0:
+                        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                        result = landmarker.detect_for_video(mp_image, timestamp_ms)
+                        timestamp_ms += frame_delta_ms
+                        if result.face_landmarks:
+                            chin = result.face_landmarks[0][152]
+                            y_px = int(chin.y * 1920)
+                            samples.append(float(y_px))
+                        sampled += 1
+                    frame_idx += 1
+            finally:
+                cap.release()
         return samples
 
 
@@ -436,9 +440,9 @@ def analyze_reel(
 ) -> AnalysisResult:
     """Analyze primary raw clip and write work/<reel_id>/analysis.json."""
     raw = Path(raw_dir)
+    out_dir = _resolve_output_dir(Path(work_dir), reel_id)
     primary = _select_primary_clip(raw)
     fingerprint = _input_fingerprint(primary)
-    out_dir = _resolve_output_dir(Path(work_dir), reel_id)
     analysis_path = out_dir / "analysis.json"
 
     if not force:

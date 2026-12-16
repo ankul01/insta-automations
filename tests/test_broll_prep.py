@@ -150,3 +150,4 @@ def test_cli_broll_prep_invokes_prepare(tmp_path: Path) -> None:
         )
     assert result.exit_code == 0
     prep_mock.assert_called_once()
+
