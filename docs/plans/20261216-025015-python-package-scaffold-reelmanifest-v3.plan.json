@@ -1,0 +1,63 @@
+{
+  "plan_id": "20261216-025015-python-package-scaffold-reelmanifest-v3",
+  "slug": "python-package-scaffold-reelmanifest-v3",
+  "title": "RF-01: Python Package Scaffold, ReelManifest v3.0 Schema & Guardrail Validator",
+  "status": "draft",
+  "created_at": "2026-12-16T02:50:15Z",
+  "revised_at": "2026-12-16T03:07:00Z",
+  "requirement_ref": "RF-01",
+  "deploy_mode": "local",
+  "revision_notes": [
+    "P0: pip_position on broll/montage_broll only; speaker must use none",
+    "P0: source vs output timelines; ERR_OUTRO_SPLIT and ERR_REWIND_BUDGET use output windows and speaker-source mapping",
+    "P0: build_dynamic_manifest_schema enum on anyOf string branch; preserve null for speaker segments",
+    "P1: ERR_FLASH_WORD_COUNT only in validate_manifest; ERR_MISSING_BROLL_INDEX in validate_manifest(broll_index=None)",
+    "P1: ERR_CONSECUTIVE_BROLL accumulates intervening speaker output; montage_broll resets chain",
+    "P1: ERR_CLUTTER_CAP counts overlays without rect; CtaSpec.visible_start_sec optional",
+    "P2: recursive gitignore globs; OverlayRect bounds; test JSON Schema dict structure directly"
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf01-scaffold-validator",
+          "title": "Bootstrap reel_factory, v3.0 schema, guardrail validator, and CLI",
+          "type": "general",
+          "description": "Replace bootstrap pyproject with reel-factory (uv, Python 3.12), add workspace folders and recursive gitignore rules, implement src/reel_factory/schema.py (Pydantic v3.0 contracts: pip_position on broll/montage_broll only, OverlayRect bounds, optional CtaSpec.visible_start_sec, build_dynamic_manifest_schema preserving null in broll_clip_id anyOf), validator.py (output-timeline helpers; validate_manifest with broll_index: BrollIndex | None; all ERR_* guardrails including policy word counts and ERR_MISSING_BROLL_INDEX in-validator), cli.py (reel doctor, reel validate passing None for missing --broll-index), golden examples under examples/, and >=15 offline pytest tests including direct JSON Schema dict walks and CliRunner coverage. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            ".gitignore",
+            "Raw/",
+            "Broll/",
+            "Style/",
+            "Export/",
+            "assets/",
+            "src/reel_factory/",
+            "examples/",
+            "tests/"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "uv run pytest passes with at least 15 unit tests covering schema, dynamic broll_clip_id JSON Schema dict structure (anyOf null + string enum), output timeline and every ERR_* validator rule (fail and pass cases), golden manifest zero errors, ERR_MISSING_BROLL_INDEX when broll_index is None, and CLI exit codes via CliRunner.",
+            "uv run ruff check . passes with zero warnings or errors.",
+            "No real video assets, API keys, or network calls are required to install or run tests.",
+            "uv run reel validate on examples/reel2_golden_manifest.json with sample analysis and broll index exits 0 with no error-severity issues.",
+            "reel doctor exits 0 when Python 3.12 and ffmpeg/ffprobe are on PATH (mocked in tests)."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest -q",
+            "uv run reel validate --manifest examples/reel2_golden_manifest.json --analysis examples/reel2_sample_analysis.json --broll-index examples/reel2_broll_index.json"
+          ]
+        }
+      ]
+    }
+  ]
+}
