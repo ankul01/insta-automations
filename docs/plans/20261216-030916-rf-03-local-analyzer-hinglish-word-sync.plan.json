@@ -1,0 +1,58 @@
+{
+  "plan_id": "20261216-030916-rf-03-local-analyzer-hinglish-word-sync",
+  "slug": "rf-03-local-analyzer-hinglish-word-sync",
+  "title": "RF-03: Local Analyzer (Hinglish Word Sync + MediaPipe Chin) & B-Roll Contact Sheet Prep",
+  "status": "draft",
+  "created_at": "2026-12-16T03:09:16Z",
+  "requirement_ref": "RF-03",
+  "deploy_mode": "local",
+  "depends_on_plan": "20261216-025015-python-package-scaffold-reelmanifest-v3",
+  "revision_notes": [
+    "Primary clip: longest top-level video in raw_dir (default)",
+    "Whisper language auto-detect; ndarray-only faster-whisper path",
+    "clip_id: first 12 hex of sha256; atomic Broll/index.json upsert",
+    "Offline CI via Transcriber/FaceChinDetector injection; no model downloads in pytest"
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf03-analyze-broll-prep",
+          "title": "Local analyzer, chin metrics, and b-roll contact sheets",
+          "type": "engine",
+          "description": "Add media dependencies to pyproject.toml; implement reel_factory/analyze.py (ffmpeg WAV extract, silencedetect pauses, FasterWhisper/MLX transcriber protocols with ndarray guard, MediaPipe Tasks FaceLandmarker chin p95/safe_y_min, analyze_reel cache to work/<reel_id>/analysis.json); implement reel_factory/broll_prep.py (3-frame 960x540 JPEG sheets, upsert_broll_entry); extend cli.py with reel analyze and reel broll-prep; add offline pytest modules with mocked backends. Rebase on RF-01 schema/cli. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            "src/reel_factory/analyze.py",
+            "src/reel_factory/broll_prep.py",
+            "src/reel_factory/cli.py",
+            "src/reel_factory/schema.py",
+            "tests/test_analyze.py",
+            "tests/test_broll_prep.py"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "detect_pauses() finds a synthetic 0.6s silence gap between tone bursts.",
+            "analyze_reel() writes valid AnalysisResult v3.0 JSON with mocked transcriber/chin detector and returns cache on second call without re-invoking backends.",
+            "chin_y_p95 ignores a single low outlier among many consistent frames; safe_y_min = clamp(chin_y_p95 + 40, 250, 1480).",
+            "prepare_broll_sheets() emits a 960x540 JPEG contact sheet for a new clip and skips after upsert_broll_entry().",
+            "uv run pytest tests/test_analyze.py tests/test_broll_prep.py passes with no network access.",
+            "uv run ruff check . passes cleanly."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_analyze.py tests/test_broll_prep.py -q",
+            "uv run pytest -q"
+          ]
+        }
+      ]
+    }
+  ]
+}
