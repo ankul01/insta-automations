@@ -1,0 +1,85 @@
+"""Assemble timeline voice bus with J-cut offsets, then delegate mastering to media_prep."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from reel_factory.media_prep import PROXY_AUDIO_RATE, master_voice_audio
+from reel_factory.schema import AnalysisResult, ReelManifest, SfxCue
+from reel_factory.validator import output_timeline
+
+_ASSEMBLE_TIMEOUT_SEC = 300
+
+
+def assemble_voice_bus(
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    segment_av_paths: list[Path],
+    work_tmp: Path,
+    *,
+    sfx_cues: list[SfxCue],
+    sfx_dir: Path,
+) -> Path:
+    if len(segment_av_paths) != len(manifest.segments):
+        raise ValueError("segment_av_paths length must match manifest.segments")
+
+    work_tmp.mkdir(parents=True, exist_ok=True)
+    timeline = output_timeline(manifest.segments)
+    segment_wavs: list[tuple[Path, float]] = []
+    for seg_idx, ((seg, out_start, _out_end), av_path) in enumerate(
+        zip(timeline, segment_av_paths, strict=True)
+    ):
+        wav_path = work_tmp / f"seg_audio_{seg_idx:03d}.wav"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-y",
+                "-i",
+                str(av_path),
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                str(PROXY_AUDIO_RATE),
+                "-ac",
+                "2",
+                str(wav_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
+        audio_start = out_start
+        if seg_idx > 0:
+            audio_start = max(0.0, out_start - seg.j_cut_lead_sec)
+        segment_wavs.append((wav_path, audio_start))
+
+    total_dur = timeline[-1][2] if timeline else 0.0
+    voice_bus = work_tmp / "voice_bus.wav"
+
+    inputs: list[str] = []
+    filters: list[str] = []
+    for i, (wav, start) in enumerate(segment_wavs):
+        inputs.extend(["-i", str(wav)])
+        delay_ms = max(0, int(start * 1000))
+        filters.append(
+            f"[{i}:a]adelay={delay_ms}:all=1,apad=whole_dur={total_dur:.3f}[a{i}]"
+        )
+    mix = "".join(f"[a{i}]" for i in range(len(segment_wavs)))
+    filters.append(f"{mix}amix=inputs={len(segment_wavs)}:duration=longest:dropout_transition=0[bus]")
+
+    argv = ["ffmpeg", "-hide_banner", "-y", *inputs, "-filter_complex", ";".join(filters), "-map", "[bus]", str(voice_bus)]
+    subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=_ASSEMBLE_TIMEOUT_SEC,
+        check=True,
+    )
+
+    mastered = work_tmp / "voice_mastered.wav"
+    master_voice_audio(voice_bus, mastered, sfx_cues, sfx_dir)
+    return mastered

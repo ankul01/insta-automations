@@ -1,0 +1,352 @@
+"""SRT/cards export and Pillow kinetic caption compositing."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+from reel_factory.cards import load_font
+from reel_factory.schema import AnalysisResult, ReelManifest, WordTiming
+from reel_factory.validator import output_timeline
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PHRASE_MIN_WORDS = 3
+_PHRASE_MAX_WORDS = 4
+_RENDER_TIMEOUT_SEC = 300
+
+_CAP_X_MIN = 60
+_CAP_X_MAX = 900
+
+
+def default_captions_css_path() -> Path:
+    packaged = Path(__file__).resolve().parent.parent / "templates" / "captions.css"
+    if packaged.is_file():
+        return packaged
+    return _REPO_ROOT / "templates" / "captions.css"
+
+
+def _format_srt_time(sec: float) -> str:
+    ms = round(sec * 1000)
+    h = ms // 3_600_000
+    ms %= 3_600_000
+    m = ms // 60_000
+    ms %= 60_000
+    s = ms // 1000
+    ms %= 1000
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def export_srt(words: list[WordTiming], out_path: Path, max_words_per_line: int = 4) -> Path:
+    lines: list[str] = []
+    cue_idx = 1
+    chunk: list[WordTiming] = []
+    for word in words:
+        chunk.append(word)
+        if len(chunk) >= max_words_per_line:
+            lines.append(str(cue_idx))
+            lines.append(f"{_format_srt_time(chunk[0].start)} --> {_format_srt_time(chunk[-1].end)}")
+            lines.append(" ".join(w.word for w in chunk))
+            lines.append("")
+            cue_idx += 1
+            chunk = []
+    if chunk:
+        lines.append(str(cue_idx))
+        lines.append(f"{_format_srt_time(chunk[0].start)} --> {_format_srt_time(chunk[-1].end)}")
+        lines.append(" ".join(w.word for w in chunk))
+        lines.append("")
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return out
+
+
+def export_cards_txt(manifest: ReelManifest, out_path: Path) -> Path:
+    lines = [
+        f"reel_id={manifest.reel_id}",
+        f"top_header={manifest.top_header_text}",
+        f"hook_badge={manifest.hook_badge_text}",
+    ]
+    for overlay in manifest.overlays:
+        lines.append(f"overlay:{overlay.type}:{overlay.start:.3f}-{overlay.end:.3f}")
+    for hi in manifest.caption_highlights:
+        lines.append(f"highlight:{hi.text}:{hi.start:.3f}-{hi.end:.3f}")
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def map_words_to_output_timeline(
+    analysis: AnalysisResult,
+    manifest: ReelManifest,
+) -> list[WordTiming]:
+    timeline = output_timeline(manifest.segments)
+    mapped: list[WordTiming] = []
+    for seg, out_start, out_end in timeline:
+        if seg.type != "speaker":
+            continue
+        for word in analysis.words:
+            if word.end <= seg.start or word.start >= seg.end:
+                continue
+            src_mid = max(word.start, seg.start) + 0.001
+            out_t = out_start + (src_mid - seg.start)
+            if out_t < out_start or out_t >= out_end:
+                continue
+            mapped.append(
+                WordTiming(
+                    word=word.word,
+                    start=out_t,
+                    end=min(out_end, out_start + (word.end - seg.start)),
+                )
+            )
+    mapped.sort(key=lambda w: w.start)
+    return mapped
+
+
+def batch_phrase_chunks(words: list[WordTiming]) -> list[list[WordTiming]]:
+    if not words:
+        return []
+    chunks: list[list[WordTiming]] = []
+    i = 0
+    while i < len(words):
+        remaining = len(words) - i
+        if remaining <= _PHRASE_MAX_WORDS:
+            tail = words[i:]
+            if tail and chunks and len(tail) < _PHRASE_MIN_WORDS:
+                prev = chunks[-1]
+                if len(prev) + len(tail) <= _PHRASE_MAX_WORDS:
+                    prev.extend(tail)
+                else:
+                    chunks.append(tail)
+            else:
+                chunks.append(tail)
+            break
+        take = _PHRASE_MAX_WORDS
+        if remaining - take in {1, 2}:
+            take = _PHRASE_MIN_WORDS
+        chunks.append(words[i : i + take])
+        i += take
+    return chunks
+
+
+def flash_suppression_windows(manifest: ReelManifest) -> list[tuple[float, float]]:
+    windows: list[tuple[float, float]] = []
+    for overlay in manifest.overlays:
+        if overlay.type == "flash_card":
+            windows.append((overlay.start, overlay.end))
+    return windows
+
+
+def phrase_enabled_on_timeline(
+    start: float,
+    end: float,
+    *,
+    flash_windows: list[tuple[float, float]],
+) -> bool:
+    for fw_start, fw_end in flash_windows:
+        if start < fw_end and end > fw_start:
+            return False
+    return True
+
+
+def caption_band_y(
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    *,
+    canvas_h: int,
+    scale: float,
+) -> tuple[int, int]:
+    if manifest.framing_mode in {"framed_4x3_top_header", "standard_safe"}:
+        y1 = int(1090 * scale)
+        y2 = int(1480 * scale)
+    else:
+        y1 = int(max(250, analysis.safe_y_min) * scale)
+        y2 = int(1480 * scale)
+        if analysis.face.chin_y_p95 is not None:
+            chin = int((analysis.face.chin_y_p95 + 40) * scale)
+            y1 = max(y1, chin)
+    y2 = min(y2, canvas_h - 40)
+    return y1, y2
+
+
+def pip_bottom_left_active_segments(manifest: ReelManifest) -> list[tuple[float, float]]:
+    spans: list[tuple[float, float]] = []
+    for seg, out_start, out_end in output_timeline(manifest.segments):
+        if seg.pip_position == "bottom_left":
+            spans.append((out_start, out_end))
+    return spans
+
+
+def _render_phrase_png(
+    words: list[WordTiming],
+    highlights: set[str],
+    width: int,
+) -> Image.Image:
+    font = load_font("sans_bold", max(22, width // 28))
+    em_font = load_font("serif_italic", max(22, width // 28))
+    pad = 16
+    img = Image.new("RGBA", (width, 120), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    x = pad
+    y = pad
+    for word in words:
+        use_em = word.word.strip(".,!?").lower() in highlights
+        f = em_font if use_em else font
+        draw.text((x, y), word.word + " ", fill=(248, 244, 236, 255), font=f)
+        x += int(f.getlength(word.word + " "))
+    bbox = img.getbbox() or (0, 0, width, 80)
+    return img.crop((0, 0, width, min(120, bbox[3] + pad)))
+
+
+def _ensure_ffmpeg() -> None:
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg must be on PATH")
+
+
+def _maybe_pycaps_render(
+    video_path: Path,
+    analysis: AnalysisResult,
+    manifest: ReelManifest,
+    out_path: Path,
+    template_css_path: Path,
+) -> Path | None:
+    if os.environ.get("REEL_CAPTION_RENDERER", "").lower() != "pycaps":
+        return None
+    try:
+        from pycaps import CapsPipelineBuilder, PictexSubtitleRenderer  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    words = map_words_to_output_timeline(analysis, manifest)
+    builder = CapsPipelineBuilder.from_words(words)
+    renderer_cls = PictexSubtitleRenderer
+    if os.environ.get("REEL_CAPTION_RENDERER", "").lower() == "css":
+        from pycaps import CssSubtitleRenderer  # type: ignore[import-not-found]
+
+        renderer_cls = CssSubtitleRenderer
+    renderer = renderer_cls(css_path=str(template_css_path))
+    builder.render(video_path=str(video_path), renderer=renderer, output_path=str(out_path))
+    return Path(out_path)
+
+
+def render_kinetic_captions(
+    video_path: Path,
+    analysis: AnalysisResult,
+    manifest: ReelManifest,
+    out_path: Path,
+    *,
+    template_css_path: Path | None = None,
+) -> Path:
+    css_path = template_css_path or default_captions_css_path()
+    pycaps_out = _maybe_pycaps_render(video_path, analysis, manifest, out_path, css_path)
+    if pycaps_out is not None:
+        return pycaps_out
+
+    _ensure_ffmpeg()
+    words = map_words_to_output_timeline(analysis, manifest)
+    flash_windows = flash_suppression_windows(manifest)
+    chunks = batch_phrase_chunks(words)
+    highlights = {h.text.lower() for h in manifest.caption_highlights}
+
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    wh = (probe.stdout or "1080,1920").strip().split(",")
+    canvas_w, canvas_h = int(wh[0]), int(wh[1])
+    scale = canvas_w / 1080.0
+    y1, _y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
+    overlay_w = min(canvas_w - _CAP_X_MIN * 2, int((_CAP_X_MAX - _CAP_X_MIN) * scale))
+
+    scratch = out_path.parent / "_caption_tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    inputs: list[Path] = [video_path]
+    filters: list[str] = []
+    last_v = "[0:v]"
+    for idx, chunk in enumerate(chunks):
+        if not chunk:
+            continue
+        if not phrase_enabled_on_timeline(chunk[0].start, chunk[-1].end, flash_windows=flash_windows):
+            continue
+        png_path = scratch / f"cap_{idx}.png"
+        img = _render_phrase_png(chunk, highlights, overlay_w)
+        img.save(png_path)
+        inputs.append(png_path)
+        in_idx = len(inputs) - 1
+        x = _CAP_X_MIN
+        y = y1
+        enable = f"between(t,{chunk[0].start:.3f},{chunk[-1].end:.3f})"
+        out_label = f"[vcap{idx}]"
+        filters.append(
+            f"{last_v}[{in_idx}:v]overlay=x={x}:y={y}:enable='{enable}'{out_label}"
+        )
+        last_v = out_label
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not filters:
+        shutil.copy2(video_path, out)
+        return out
+
+    argv: list[str] = ["ffmpeg", "-hide_banner", "-y"]
+    for inp in inputs:
+        argv.extend(["-i", str(inp)])
+    argv.extend(
+        [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            last_v,
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            str(out),
+        ]
+    )
+    proc = subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=_RENDER_TIMEOUT_SEC,
+        check=False,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stderr or "")[-400:]
+        raise RuntimeError(f"kinetic captions failed: {tail}")
+    return out
+
+
+def build_caption_overlay_filter_expressions(manifest: ReelManifest, analysis: AnalysisResult) -> str:
+    """Test helper: serialized enable expressions for kinetic overlays."""
+    words = map_words_to_output_timeline(analysis, manifest)
+    flash_windows = flash_suppression_windows(manifest)
+    parts: list[str] = []
+    for chunk in batch_phrase_chunks(words):
+        if not chunk:
+            continue
+        enabled = phrase_enabled_on_timeline(chunk[0].start, chunk[-1].end, flash_windows=flash_windows)
+        if enabled:
+            parts.append(f"between(t,{chunk[0].start:.3f},{chunk[-1].end:.3f})")
+    return ";".join(parts)
