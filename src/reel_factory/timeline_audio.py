@@ -5,11 +5,27 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from reel_factory.media_prep import PROXY_AUDIO_RATE, master_voice_audio
+from reel_factory.media_prep import PROXY_AUDIO_RATE, MediaPrepError, master_voice_audio
 from reel_factory.schema import AnalysisResult, ReelManifest, SfxCue
 from reel_factory.validator import output_timeline
 
 _ASSEMBLE_TIMEOUT_SEC = 300
+
+
+def _run_ffmpeg(argv: list[str], *, context: str) -> None:
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=_ASSEMBLE_TIMEOUT_SEC,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MediaPrepError(f"{context} failed") from exc
+    if proc.returncode != 0:
+        tail = (proc.stderr or "")[-400:]
+        raise MediaPrepError(f"{context} failed: {tail}")
 
 
 def assemble_voice_bus(
@@ -31,27 +47,64 @@ def assemble_voice_bus(
         zip(timeline, segment_av_paths, strict=True)
     ):
         wav_path = work_tmp / f"seg_audio_{seg_idx:03d}.wav"
-        subprocess.run(
+        probe = subprocess.run(
             [
-                "ffmpeg",
-                "-hide_banner",
-                "-y",
-                "-i",
+                "ffprobe",
+                "-v",
+                "quiet",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
                 str(av_path),
-                "-vn",
-                "-acodec",
-                "pcm_s16le",
-                "-ar",
-                str(PROXY_AUDIO_RATE),
-                "-ac",
-                "2",
-                str(wav_path),
             ],
             capture_output=True,
             text=True,
-            timeout=120,
-            check=True,
+            timeout=60,
+            check=False,
         )
+        has_audio = bool((probe.stdout or "").strip())
+        if has_audio:
+            _run_ffmpeg(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    str(av_path),
+                    "-vn",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ar",
+                    str(PROXY_AUDIO_RATE),
+                    "-ac",
+                    "2",
+                    str(wav_path),
+                ],
+                context="extract segment audio",
+            )
+        else:
+            duration = max(seg.end - seg.start, 0.01)
+            _run_ffmpeg(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"anullsrc=channel_layout=stereo:sample_rate={PROXY_AUDIO_RATE}",
+                    "-t",
+                    f"{duration:.3f}",
+                    "-acodec",
+                    "pcm_s16le",
+                    str(wav_path),
+                ],
+                context="silent segment audio",
+            )
+
         audio_start = out_start
         if seg_idx > 0:
             audio_start = max(0.0, out_start - seg.j_cut_lead_sec)
@@ -71,14 +124,18 @@ def assemble_voice_bus(
     mix = "".join(f"[a{i}]" for i in range(len(segment_wavs)))
     filters.append(f"{mix}amix=inputs={len(segment_wavs)}:duration=longest:dropout_transition=0[bus]")
 
-    argv = ["ffmpeg", "-hide_banner", "-y", *inputs, "-filter_complex", ";".join(filters), "-map", "[bus]", str(voice_bus)]
-    subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        timeout=_ASSEMBLE_TIMEOUT_SEC,
-        check=True,
-    )
+    argv = [
+        "ffmpeg",
+        "-hide_banner",
+        "-y",
+        *inputs,
+        "-filter_complex",
+        ";".join(filters),
+        "-map",
+        "[bus]",
+        str(voice_bus),
+    ]
+    _run_ffmpeg(argv, context="assemble voice bus")
 
     mastered = work_tmp / "voice_mastered.wav"
     master_voice_audio(voice_bus, mastered, sfx_cues, sfx_dir)

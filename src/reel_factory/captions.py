@@ -86,25 +86,50 @@ def map_words_to_output_timeline(
 ) -> list[WordTiming]:
     timeline = output_timeline(manifest.segments)
     mapped: list[WordTiming] = []
-    for seg, out_start, out_end in timeline:
-        if seg.type != "speaker":
+
+    for _seg_idx, (seg, out_start, out_end) in enumerate(timeline):
+        if seg.type == "speaker":
+            audio_start = out_start - seg.j_cut_lead_sec
+            for word in analysis.words:
+                if word.end <= seg.start or word.start >= seg.end:
+                    continue
+                out_word_start = audio_start + (word.start - seg.start)
+                out_word_end = audio_start + (word.end - seg.start)
+                mapped.append(
+                    WordTiming(
+                        word=word.word,
+                        start=out_word_start,
+                        end=out_word_end,
+                    )
+                )
             continue
+
+        if seg.type not in {"broll", "montage_broll"}:
+            continue
+
+        sync = seg.speaker_sync_start
+        if sync is None:
+            sync = min(max(0.0, out_start), analysis.primary_clip.duration)
+        pip_dur = seg.end - seg.start
         for word in analysis.words:
-            if word.end <= seg.start or word.start >= seg.end:
-                continue
-            src_mid = max(word.start, seg.start) + 0.001
-            out_t = out_start + (src_mid - seg.start)
-            if out_t < out_start or out_t >= out_end:
+            if word.end <= sync or word.start >= sync + pip_dur:
                 continue
             mapped.append(
                 WordTiming(
                     word=word.word,
-                    start=out_t,
-                    end=min(out_end, out_start + (word.end - seg.start)),
+                    start=out_start + (word.start - sync),
+                    end=out_start + (word.end - sync),
                 )
             )
+
     mapped.sort(key=lambda w: w.start)
-    return mapped
+    # Dedupe overlapping entries from multi-segment mapping.
+    deduped: list[WordTiming] = []
+    for word in mapped:
+        if deduped and deduped[-1].word == word.word and abs(deduped[-1].start - word.start) < 0.02:
+            continue
+        deduped.append(word)
+    return deduped
 
 
 def batch_phrase_chunks(words: list[WordTiming]) -> list[list[WordTiming]]:
@@ -214,7 +239,8 @@ def _maybe_pycaps_render(
     out_path: Path,
     template_css_path: Path,
 ) -> Path | None:
-    if os.environ.get("REEL_CAPTION_RENDERER", "").lower() != "pycaps":
+    renderer_env = os.environ.get("REEL_CAPTION_RENDERER", "").lower()
+    if renderer_env not in {"pycaps", "css"}:
         return None
     try:
         from pycaps import CapsPipelineBuilder, PictexSubtitleRenderer  # type: ignore[import-not-found]
@@ -223,7 +249,7 @@ def _maybe_pycaps_render(
     words = map_words_to_output_timeline(analysis, manifest)
     builder = CapsPipelineBuilder.from_words(words)
     renderer_cls = PictexSubtitleRenderer
-    if os.environ.get("REEL_CAPTION_RENDERER", "").lower() == "css":
+    if renderer_env == "css":
         from pycaps import CssSubtitleRenderer  # type: ignore[import-not-found]
 
         renderer_cls = CssSubtitleRenderer
@@ -245,6 +271,8 @@ def render_kinetic_captions(
     if pycaps_out is not None:
         return pycaps_out
 
+    if not shutil.which("ffprobe"):
+        raise RuntimeError("ffprobe must be on PATH")
     _ensure_ffmpeg()
     words = map_words_to_output_timeline(analysis, manifest)
     flash_windows = flash_suppression_windows(manifest)
@@ -269,11 +297,18 @@ def render_kinetic_captions(
         timeout=60,
         check=False,
     )
-    wh = (probe.stdout or "1080,1920").strip().split(",")
+    if probe.returncode != 0:
+        raise RuntimeError("ffprobe could not read video dimensions")
+    wh_raw = (probe.stdout or "").strip()
+    if not wh_raw or "," not in wh_raw:
+        raise RuntimeError("ffprobe returned invalid width,height")
+    wh = wh_raw.split(",")
     canvas_w, canvas_h = int(wh[0]), int(wh[1])
     scale = canvas_w / 1080.0
     y1, _y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
     overlay_w = min(canvas_w - _CAP_X_MIN * 2, int((_CAP_X_MAX - _CAP_X_MIN) * scale))
+    pip_spans = pip_bottom_left_active_segments(manifest)
+    pip_w = int(280 * scale)
 
     scratch = out_path.parent / "_caption_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -290,8 +325,12 @@ def render_kinetic_captions(
         img.save(png_path)
         inputs.append(png_path)
         in_idx = len(inputs) - 1
-        x = _CAP_X_MIN
+        x = int(_CAP_X_MIN * scale)
         y = y1
+        for p0, p1 in pip_spans:
+            if chunk[0].start < p1 and chunk[-1].end > p0:
+                x = max(x, pip_w + int(72 * scale))
+                y = max(0, y1 - int(140 * scale))
         enable = f"between(t,{chunk[0].start:.3f},{chunk[-1].end:.3f})"
         out_label = f"[vcap{idx}]"
         filters.append(

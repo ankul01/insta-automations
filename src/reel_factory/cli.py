@@ -14,6 +14,8 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from reel_factory.analyze import analyze_reel
+from reel_factory.broll_prep import prepare_broll_sheets
 from reel_factory.media_prep import MediaPrepError, normalize_to_proxy, probe_media
 from reel_factory.render import RenderError, render_reel
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
@@ -195,6 +197,49 @@ def prep(
     raise typer.Exit(code=0 if successes else 1)
 
 
+def _require_ffmpeg_tools() -> None:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        console.print("[red]ffmpeg and ffprobe must be on PATH[/red]")
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def analyze(
+    raw: Annotated[Path, typer.Option("--raw", exists=True, file_okay=False, dir_okay=True)],
+    reel_id: Annotated[str, typer.Option("--reel-id")],
+    force: Annotated[bool, typer.Option("--force")] = False,
+    work_dir: Annotated[
+        Path,
+        typer.Option("--work-dir", writable=True, resolve_path=True),
+    ] = Path("work"),
+) -> None:
+    """Analyze raw media into work/<reel_id>/analysis.json."""
+    _require_ffmpeg_tools()
+    try:
+        result = analyze_reel(raw, reel_id, work_dir=work_dir, force=force)
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    analysis_path = work_dir / reel_id / "analysis.json"
+    console.print(str(analysis_path))
+    _ = result
+    raise typer.Exit(code=0)
+
+
+@app.command("broll-prep")
+def broll_prep(
+    broll_dir: Annotated[
+        Path,
+        typer.Option("--broll-dir", exists=True, file_okay=False, dir_okay=True),
+    ] = Path("Broll"),
+    index: Annotated[Path, typer.Option("--index")] = Path("Broll/index.json"),
+) -> None:
+    """Generate contact sheets for b-roll clips not yet in the index."""
+    _require_ffmpeg_tools()
+    prepare_broll_sheets(broll_dir=broll_dir, index_path=index)
+    raise typer.Exit(code=0)
+
+
 @app.command()
 def render(
     manifest: Annotated[
@@ -243,7 +288,7 @@ def render(
             export_dir=Path("Export"),
             mode=mode,  # type: ignore[arg-type]
         )
-    except RenderError as exc:
+    except (RenderError, MediaPrepError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
 

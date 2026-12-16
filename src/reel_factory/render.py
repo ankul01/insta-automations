@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from PIL import Image
+
 from reel_factory import captions, cards, timeline_audio
 from reel_factory.media_prep import (
     concat_av_segments,
@@ -26,6 +28,7 @@ from reel_factory.validator import (
 _RENDER_TIMEOUT_SEC = 600
 _PREVIEW_SIZE = (540, 960)
 _FINAL_SIZE = (1080, 1920)
+_UNSAFE_REEL_ID = re.compile(r"[/\\]|^\.\.?$|\.\.")
 
 
 class RenderError(Exception):
@@ -45,6 +48,44 @@ class RenderOutputs:
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def _validate_reel_id(reel_id: str) -> None:
+    if not reel_id or _UNSAFE_REEL_ID.search(reel_id):
+        raise RenderError("reel_id must be a safe single path component")
+
+
+def _reel_work_dir(work: Path, reel_id: str) -> Path:
+    _validate_reel_id(reel_id)
+    work = work.resolve()
+    reel_work = (work / reel_id).resolve()
+    if not reel_work.is_relative_to(work):
+        raise RenderError("reel work path escapes work directory")
+    return reel_work
+
+
+def _safe_reel_artifact(parent: Path, reel_id: str, filename: str) -> Path:
+    if filename != Path(filename).name:
+        raise RenderError("unsafe artifact filename")
+    parent = parent.resolve()
+    target = (parent / reel_id / filename).resolve()
+    if not target.is_relative_to(parent):
+        raise RenderError("artifact path escapes work directory")
+    return target
+
+
+def _safe_export_path(export_dir: Path, reel_id: str, filename: str) -> Path:
+    _validate_reel_id(reel_id)
+    export_root = export_dir.resolve()
+    target = (export_root / filename).resolve()
+    if not target.is_relative_to(export_root):
+        raise RenderError("export path escapes export directory")
+    return target
+
+
+def _scale_int(value: float, scale: float) -> int:
+    scaled = value * scale
+    return int(scaled) if scaled % 1 == 0 else int(scaled + 0.5)
 
 
 def _resolve_media_path(path_str: str, *, media_root: Path) -> Path:
@@ -100,9 +141,9 @@ def build_segment_video_filter(
         z_w, z_h = canvas_w * 2, canvas_h * 2
         frames = max(1, int(duration_sec * 30))
         zoom = (
-            f"scale={z_w}:{z_h},zoompan=z='min(zoom+0.0007,1.07)':"
+            f"scale={z_w}:{z_h},zoompan=z='min(1.07,1+0.07*on/{frames})':"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"fps=30:s={canvas_w}x{canvas_h}:d={frames}"
+            f"fps=30:s={canvas_w}x{canvas_h}:d=1"
         )
         filters.append(zoom)
     else:
@@ -112,7 +153,7 @@ def build_segment_video_filter(
 
 def build_rewind_filter(at_sec: float, duration_sec: float) -> str:
     return (
-        f"reverse=1,trim=duration={duration_sec:.3f},setpts=PTS-STARTPTS,"
+        f"reverse,trim=duration={duration_sec:.3f},setpts=PTS-STARTPTS,"
         f"overlay=enable='between(t,{at_sec:.3f},{at_sec + duration_sec:.3f})'"
     )
 
@@ -198,6 +239,88 @@ def _run_ffmpeg(argv: list[str], *, context: str) -> None:
     if proc.returncode != 0:
         tail = (proc.stderr or "")[-400:]
         raise RenderError(f"{context} failed: {tail}")
+
+
+def _has_audio_stream(path: Path) -> bool:
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return bool((proc.stdout or "").strip())
+
+
+def _mux_video_with_audio(
+    video_path: Path,
+    audio_path: Path | None,
+    out_path: Path,
+    *,
+    duration_sec: float,
+) -> Path:
+    if audio_path is not None and _has_audio_stream(audio_path):
+        _run_ffmpeg(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-y",
+                "-i",
+                str(video_path),
+                "-i",
+                str(audio_path),
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-shortest",
+                str(out_path),
+            ],
+            context="mux segment audio",
+        )
+        return out_path
+    _run_ffmpeg(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-y",
+            "-i",
+            str(video_path),
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=stereo:sample_rate=48000",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-t",
+            f"{duration_sec:.3f}",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(out_path),
+        ],
+        context="inject silent audio",
+    )
+    return out_path
 
 
 def _clear_scratch(scratch: Path) -> None:
@@ -302,6 +425,7 @@ def _render_segment_mp4(
                 f"[0:v]{vf_main}[base];[1:v]scale={int(280 * canvas_w / 1080)}:"
                 f"{int(158 * canvas_h / 1920)}[pip];[base][pip]overlay=x={px}:y={py}[vout]"
             )
+            pip_vout = scratch / f"pip_vout_{seg_idx}.mp4"
             _run_ffmpeg(
                 [
                     "ffmpeg",
@@ -315,19 +439,21 @@ def _render_segment_mp4(
                     filter_complex,
                     "-map",
                     "[vout]",
-                    "-map",
-                    "0:a",
                     "-c:v",
                     "libx264",
                     "-pix_fmt",
                     "yuv420p",
-                    "-c:a",
-                    "copy",
-                    str(out_seg),
+                    "-an",
+                    str(pip_vout),
                 ],
                 context="broll pip segment",
             )
-            return out_seg
+            return _mux_video_with_audio(
+                pip_vout,
+                pip_trim,
+                out_seg,
+                duration_sec=duration,
+            )
 
     _run_ffmpeg(
         [
@@ -355,6 +481,9 @@ def _render_segment_mp4(
         ],
         context="segment render",
     )
+    if not _has_audio_stream(out_seg):
+        fixed = scratch / f"seg_audio_fix_{seg_idx}.mp4"
+        return _mux_video_with_audio(out_seg, None, fixed, duration_sec=duration)
     return out_seg
 
 
@@ -362,14 +491,18 @@ def _apply_rewinds_inplace(video_path: Path, manifest: ReelManifest, scratch: Pa
     if not manifest.rewinds:
         return video_path
     out = scratch / "rewound.mp4"
-    parts: list[str] = ["[0:v]split=2[main][rv]"]
+    n = len(manifest.rewinds)
+    split_labels = "".join(f"[rv{i}]" for i in range(n))
+    parts: list[str] = [f"[0:v]split={n + 1}[main]{split_labels}"]
     last = "[main]"
     for i, rw in enumerate(manifest.rewinds):
         parts.append(
-            f"[rv]trim=start={rw.at_sec}:end={rw.at_sec + rw.duration_sec},reverse[r{i}]"
+            f"[rv{i}]trim=start={rw.at_sec}:end={rw.at_sec + rw.duration_sec},"
+            f"setpts=PTS-STARTPTS,reverse[r{i}]"
         )
         parts.append(
-            f"{last}[r{i}]overlay=enable='between(t,{rw.at_sec:.3f},{rw.at_sec + rw.duration_sec:.3f})'[v{i}]"
+            f"{last}[r{i}]overlay=enable='between(t,{rw.at_sec:.3f},"
+            f"{rw.at_sec + rw.duration_sec:.3f})'[v{i}]"
         )
         last = f"[v{i}]"
     _run_ffmpeg(
@@ -398,6 +531,16 @@ def _apply_rewinds_inplace(video_path: Path, manifest: ReelManifest, scratch: Pa
     return out
 
 
+@dataclass
+class _TimedOverlay:
+    path: Path
+    start: float
+    end: float
+    x: int
+    y: int
+    fade_in_sec: float = 0.0
+
+
 def _apply_card_overlays(
     video_path: Path,
     manifest: ReelManifest,
@@ -406,42 +549,122 @@ def _apply_card_overlays(
     canvas_w: int,
     canvas_h: int,
 ) -> Path:
-    overlays: list[tuple[Path, float, float, int, int]] = []
+    scale = canvas_w / 1080.0
+    overlays: list[_TimedOverlay] = []
+
     hook = cards.render_hook_badge_png(manifest.hook_badge_text)
     hook_path = scratch / "hook.png"
     hook.save(hook_path)
-    overlays.append((hook_path, 0.0, reel_duration(manifest), 40, 40))
+    overlays.append(
+        _TimedOverlay(
+            hook_path,
+            0.0,
+            reel_duration(manifest),
+            _scale_int(40, scale),
+            _scale_int(40, scale),
+        )
+    )
+
+    if manifest.framing_mode in {"framed_4x3_top_header", "standard_safe"}:
+        header = cards.render_top_header_png(manifest.top_header_text, canvas_w)
+        header_path = scratch / "header.png"
+        header.save(header_path)
+        overlays.append(
+            _TimedOverlay(header_path, 0.0, reel_duration(manifest), 0, _scale_int(80, scale))
+        )
 
     for i, overlay in enumerate(manifest.overlays):
         if overlay.type == "flash_card":
             rect = overlay.rect
-            w = (rect.x2 - rect.x1) if rect else canvas_w
-            h = (rect.y2 - rect.y1) if rect else canvas_h
-            img = cards.render_flash_card_png(overlay.text, (w, h))
+            w = _scale_int((rect.x2 - rect.x1) if rect else canvas_w, 1.0)
+            h = _scale_int((rect.y2 - rect.y1) if rect else canvas_h, 1.0)
+            img = cards.render_flash_card_png(overlay.text, (max(w, 1), max(h, 1)))
+            png = scratch / f"overlay_{i}.png"
+            img.save(png)
+            x = _scale_int(rect.x1, scale) if rect else _scale_int(60, scale)
+            y = _scale_int(rect.y1, scale) if rect else _scale_int(320, scale)
+            overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
         elif overlay.type == "cta":
             img = cards.render_cta_png(overlay.handle, overlay.tagline)
-            w, h = img.size
+            if scale != 1.0:
+                img = img.resize(
+                    (_scale_int(img.size[0], scale), _scale_int(img.size[1], scale)),
+                    resample=Image.Resampling.LANCZOS,
+                )
+            png = scratch / f"overlay_{i}.png"
+            img.save(png)
+            x = _scale_int(overlay.rect.x1, scale) if overlay.rect else _scale_int(120, scale)
+            y = _scale_int(overlay.rect.y1, scale) if overlay.rect else _scale_int(1200, scale)
+            overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
         else:
-            layers = cards.render_info_card_layers(overlay.title, [b.text for b in overlay.bullets], (640, 380))
-            img = layers.background
-            w, h = img.size
-        png = scratch / f"overlay_{i}.png"
-        img.save(png)
-        x = overlay.rect.x1 if overlay.rect else 60
-        y = overlay.rect.y1 if overlay.rect else int(320 * canvas_h / 1920)
-        overlays.append((png, overlay.start, overlay.end, x, y))
+            card_w = _scale_int(640, scale)
+            card_h = _scale_int(380, scale)
+            layers = cards.render_info_card_layers(
+                overlay.title,
+                [b.text for b in overlay.bullets],
+                (max(card_w, 1), max(card_h, 1)),
+            )
+            bg_path = scratch / f"overlay_{i}_bg.png"
+            layers.background.save(bg_path)
+            x = _scale_int(overlay.rect.x1, scale) if overlay.rect else _scale_int(100, scale)
+            y = _scale_int(overlay.rect.y1, scale) if overlay.rect else _scale_int(320, scale)
+            overlays.append(_TimedOverlay(bg_path, overlay.start, overlay.end, x, y))
+            for bi, bullet in enumerate(overlay.bullets):
+                if bi >= len(layers.bullets):
+                    break
+                bullet_path = scratch / f"overlay_{i}_bullet_{bi}.png"
+                layers.bullets[bi].save(bullet_path)
+                overlays.append(
+                    _TimedOverlay(
+                        bullet_path,
+                        bullet.start,
+                        bullet.end,
+                        x + _scale_int(8, scale),
+                        y + _scale_int(90 + bi * 72, scale),
+                    )
+                )
+
+    if manifest.cta is not None:
+        cta_img = cards.render_cta_png(manifest.cta.handle, manifest.cta.tagline)
+        if scale != 1.0:
+            cta_img = cta_img.resize(
+                (_scale_int(cta_img.size[0], scale), _scale_int(cta_img.size[1], scale)),
+                resample=3,
+            )
+        cta_path = scratch / "manifest_cta.png"
+        cta_img.save(cta_path)
+        cta_start = resolve_cta_start(manifest)
+        overlays.append(
+            _TimedOverlay(
+                cta_path,
+                cta_start,
+                reel_duration(manifest),
+                _scale_int(120, scale),
+                _scale_int(1200, scale),
+                fade_in_sec=manifest.cta.fade_in_sec,
+            )
+        )
 
     if not overlays:
         return video_path
 
     out = scratch / "overlaid.mp4"
-    inputs = [video_path, *[o[0] for o in overlays]]
+    inputs = [video_path, *[o.path for o in overlays]]
     last = "[0:v]"
     filters: list[str] = []
-    for idx, (_png, start, end, x, y) in enumerate(overlays, start=1):
+    for idx, item in enumerate(overlays, start=1):
         label = f"[ov{idx}]"
-        enable = f"between(t,{start:.3f},{end:.3f})"
-        filters.append(f"{last}[{idx}:v]overlay=x={x}:y={y}:enable='{enable}'{label}")
+        enable = f"between(t,{item.start:.3f},{item.end:.3f})"
+        src_label = f"[{idx}:v]"
+        if item.fade_in_sec > 0:
+            faded = f"[ovfade{idx}]"
+            filters.append(
+                f"{src_label}format=rgba,fade=t=in:st=0:d={item.fade_in_sec}:alpha=1{faded}"
+            )
+            src_label = faded
+        filters.append(
+            f"{last}{src_label}overlay=x={item.x}:y={item.y}:enable='{enable}'{label}"
+        )
         last = label
 
     argv: list[str] = ["ffmpeg", "-hide_banner", "-y"]
@@ -529,8 +752,13 @@ def render_reel(
     export = Path(export_dir or Path("Export"))
     sfx = Path(sfx_dir or root / "assets" / "sfx")
     reel_id = manifest.reel_id
-    reel_work = work / reel_id
+    _validate_reel_id(reel_id)
+    work = work.resolve()
+    export = export.resolve()
+    reel_work = _reel_work_dir(work, reel_id)
     scratch = reel_work / "_render_tmp"
+    if not scratch.resolve().is_relative_to(work):
+        raise RenderError("render scratch path escapes work directory")
     _clear_scratch(scratch)
 
     target_w, target_h = _FINAL_SIZE if mode == "final" else _PREVIEW_SIZE
@@ -568,7 +796,7 @@ def render_reel(
     )
 
     if mode == "preview":
-        preview_path = reel_work / f"{reel_id}_preview.mp4"
+        preview_path = _safe_reel_artifact(work, reel_id, f"{reel_id}_preview.mp4")
         _mux_av(captioned, mastered, preview_path)
         return RenderOutputs(
             reel_id=reel_id,
@@ -581,11 +809,13 @@ def render_reel(
         )
 
     export.mkdir(parents=True, exist_ok=True)
-    final_path = export / f"{reel_id}_final.mp4"
+    final_path = _safe_export_path(export, reel_id, f"{reel_id}_final.mp4")
     _mux_av(captioned, mastered, final_path)
     words = captions.map_words_to_output_timeline(analysis, manifest)
-    srt_path = captions.export_srt(words, export / f"{reel_id}.srt")
-    cards_path = captions.export_cards_txt(manifest, export / f"{reel_id}_cards.txt")
+    srt_path = captions.export_srt(words, _safe_export_path(export, reel_id, f"{reel_id}.srt"))
+    cards_path = captions.export_cards_txt(
+        manifest, _safe_export_path(export, reel_id, f"{reel_id}_cards.txt")
+    )
     cover_path: Path | None = None
     if manifest.cover_frame is not None:
         frame_src = _resolve_media_path(manifest.cover_frame.source_path, media_root=root)
@@ -607,7 +837,11 @@ def render_reel(
             ],
             context="cover extract",
         )
-        cover_path = cards.render_cover_jpg(still, manifest.cover_frame.title, export / f"{reel_id}_cover.jpg")
+        cover_path = cards.render_cover_jpg(
+            still,
+            manifest.cover_frame.title,
+            _safe_export_path(export, reel_id, f"{reel_id}_cover.jpg"),
+        )
 
     return RenderOutputs(
         reel_id=reel_id,

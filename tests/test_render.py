@@ -27,6 +27,7 @@ from reel_factory.render import (
 from reel_factory.schema import (
     AnalysisResult,
     ReelManifest,
+    RewindCue,
     SourceClipInfo,
     TimelineSegment,
     WordTiming,
@@ -184,9 +185,9 @@ def test_cards_hook_flash_colors(synthetic_av_clip: Path, tmp_path: Path) -> Non
     assert out.is_file()
 
 
-def test_export_srt_max_four_words() -> None:
+def test_export_srt_max_four_words(tmp_path: Path) -> None:
     words = [WordTiming(word=f"w{i}", start=i * 0.2, end=i * 0.2 + 0.15) for i in range(9)]
-    path = Path("/tmp") / "test_caption.srt"
+    path = tmp_path / "test_caption.srt"
     captions.export_srt(words, path, max_words_per_line=4)
     text = path.read_text(encoding="utf-8")
     for block in text.strip().split("\n\n"):
@@ -389,12 +390,18 @@ def test_captions_during_broll_not_flash() -> None:
         schema_version="3.0",
         reel_id="cap",
         primary_clip=SourceClipInfo(source_path="p.mp4", duration=2.0),
-        words=[WordTiming(word="talk", start=0.2, end=0.6)],
+        words=[
+            WordTiming(word="flashword", start=0.25, end=0.35),
+            WordTiming(word="brollword", start=0.85, end=0.95),
+        ],
     )
+    mapped = captions.map_words_to_output_timeline(analysis, manifest)
+    broll_words = [w for w in mapped if 0.8 <= w.start <= 1.4]
+    assert broll_words, "expected mapped narration during b-roll window"
     expr = captions.build_caption_overlay_filter_expressions(manifest, analysis)
     flash = captions.flash_suppression_windows(manifest)
     assert flash
-    assert "between(t,0.200,0.500)" not in expr or "0.200" not in expr.split("0.500")[0]
+    assert "between(t,0.200,0.500)" not in expr
 
 
 def test_kinetic_caption_pycaps_mock(synthetic_av_clip: Path, tmp_path: Path) -> None:
@@ -459,6 +466,79 @@ def test_work_dir_not_purged(render_media_tree: dict, tmp_path: Path) -> None:
     )
     assert manifest_path.is_file()
     assert manifest_path.read_text(encoding="utf-8") == "{}"
+
+
+def test_render_rejects_unsafe_reel_id(sample_analysis) -> None:
+    manifest = _minimal_manifest("../escape")
+    with pytest.raises(RenderError):
+        render_reel(manifest, sample_analysis)
+
+
+def test_micro_zoom_preserves_duration(render_media_tree: dict) -> None:
+    tree = render_media_tree
+    manifest = _minimal_manifest("zoom-reel")
+    manifest = manifest.model_copy(
+        update={
+            "segments": [
+                manifest.segments[0].model_copy(update={"micro_zoom": True}),
+            ]
+        }
+    )
+    analysis = _minimal_analysis("zoom-reel", str(tree["primary"]))
+    expected = reel_duration(manifest)
+    outs = render_reel(
+        manifest,
+        analysis,
+        work_dir=tree["work_dir"],
+        export_dir=tree["export_dir"],
+        mode="preview",
+        sfx_dir=tree["sfx_dir"],
+        media_root=tree["media_root"],
+    )
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(outs.preview_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    actual = float((proc.stdout or "0").strip())
+    assert abs(actual - expected) < 1 / 30 + 0.05
+
+
+def test_multi_rewind_graph(render_media_tree: dict) -> None:
+    tree = render_media_tree
+    manifest = _minimal_manifest("multi-rw")
+    manifest = manifest.model_copy(
+        update={
+            "rewinds": [
+                RewindCue(at_sec=0.1, duration_sec=0.08),
+                RewindCue(at_sec=0.5, duration_sec=0.08),
+            ],
+            "segments": [manifest.segments[0].model_copy(update={"is_final_outro": True})],
+        }
+    )
+    analysis = _minimal_analysis("multi-rw", str(tree["primary"]))
+    analysis = analysis.model_copy(update={"words": []})
+    outs = render_reel(
+        manifest,
+        analysis,
+        work_dir=tree["work_dir"],
+        export_dir=tree["export_dir"],
+        mode="preview",
+        sfx_dir=tree["sfx_dir"],
+        media_root=tree["media_root"],
+    )
+    assert outs.preview_mp4 is not None
 
 
 def test_captions_css_selectors() -> None:
