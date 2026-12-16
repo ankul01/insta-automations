@@ -15,6 +15,7 @@ from reel_factory.cli import app
 from reel_factory.media_prep import (
     LIP_SYNC_MAX_DELTA_SEC,
     MediaPrepError,
+    _resolve_sfx_path,
     concat_av_segments,
     master_voice_audio,
     normalize_to_proxy,
@@ -121,7 +122,7 @@ def _measure_lufs(wav_path: Path) -> float:
     import json
 
     payload = json.loads(match.group(0))
-    return float(payload["output_i"])
+    return float(payload["input_i"])
 
 
 def test_probe_media_sdr(synthetic_av_clip: Path) -> None:
@@ -194,6 +195,22 @@ def test_hdr_without_zscale_uses_format_only(
     proxy = normalize_to_proxy(synthetic_hdr_clip, tmp_media_dir / "cache")
     assert proxy.is_file()
     assert _ffprobe_field(proxy, "stream=color_transfer") == "bt709"
+
+
+def test_prep_speaker_av_rejects_negative_start(synthetic_av_clip: Path, tmp_media_dir: Path) -> None:
+    proxy = normalize_to_proxy(synthetic_av_clip, tmp_media_dir / "cache")
+    with pytest.raises(ValueError, match="start must be non-negative"):
+        prep_speaker_av(proxy, tmp_media_dir / "bad.mp4", start=-0.1, end=1.0)
+
+
+def test_resolve_sfx_path_rejects_symlink_escape(tmp_path: Path) -> None:
+    sfx_dir = tmp_path / "sfx"
+    sfx_dir.mkdir()
+    escaped = tmp_path / "escaped.wav"
+    escaped.write_bytes(b"\x00")
+    (sfx_dir / "whoosh.wav").symlink_to(escaped)
+    with pytest.raises(MediaPrepError, match="escapes sfx_dir"):
+        _resolve_sfx_path(sfx_dir, "whoosh")
 
 
 def test_prep_speaker_av_av_lock(synthetic_av_clip: Path, tmp_media_dir: Path) -> None:
