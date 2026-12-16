@@ -2,8 +2,10 @@
 plan_id: 20261216-030549-rf-02-media-proxy-normalizer-voice-first
 status: draft
 created_at: 2026-12-16T03:05:49Z
-revised_at: 2026-12-16T03:17:00Z
+revised_at: 2026-12-16T03:17:38Z
 ---
+
+> **Human Review Required:** Draft technical plan. Approve or send `/revise` feedback before implementation.
 
 # RF-02: Media Proxy Normalizer & Voice-First Audio Engine
 
@@ -11,13 +13,15 @@ revised_at: 2026-12-16T03:17:00Z
 
 ### Clarifying Questions
 
-- When should `normalize_to_proxy()` upscale with Lanczos + `unsharp`? *(Recommended default: only when the caller passes `target_short_edge: int = 1080` explicitly; default `target_short_edge=None` preserves source dimensions after CFR/bt709 normalization.)*
-- For `reel prep --input <path>`, how should directories be walked and failures reported? *(Recommended default: if path is a directory, collect media files one level deep; accept `.mp4`, `.mov`, `.MOV`, `.m4v`; skip other extensions with a Rich yellow warning; exit `0` if at least one file normalized successfully, `1` if no inputs found or every file failed.)*
-- Should stale proxy cache entries be rebuilt automatically when the normalization version salt changes? *(Recommended default: yes — cache digest includes `PROXY_NORM_VERSION` and the effective `target_short_edge` value; never reuse a proxy whose key omits either.)*
+- None
 
 ### Assumptions
 
 - **RF-01 layout on the integration branch:** `src/reel_factory/` exists with `cli.py` (`typer` app, console script `reel = "reel_factory.cli:app"`), `schema.py` (including `SfxCue`), Hatchling src layout, and `uv sync --group dev` installing runtime + dev groups per RF-01 plan. Current `main` snapshot may still be bootstrap-only; the coding agent rebases onto merged RF-01 or lands RF-01 first before RF-02 code.
+- **Portrait / landscape upscale (`target_short_edge`):** `normalize_to_proxy(..., target_short_edge: int | None = None)` upscales with Lanczos + `unsharp` only when the caller passes `target_short_edge` explicitly (e.g. `1080`). Default `None` preserves source dimensions after CFR/BT.709 proxy normalization. Scale + unsharp run **after** HDR tone-mapping, never before.
+- **`reel prep --input` discovery:** If `--input` is a directory, collect media files **one level deep** (no deep recursion). Accept `.mp4`, `.mov`, `.MOV`, `.m4v`; skip other extensions with a Rich yellow warning. Exit `0` if at least one file normalized successfully; exit `1` if no inputs found or every file failed.
+- **Proxy cache invalidation:** Cache digest includes `PROXY_NORM_VERSION` and the effective `target_short_edge` value (stream-hashed source in 1 MiB chunks, atomic `.tmp.mp4` + `os.replace`); never reuse a proxy whose key omits either salt.
+- **Custom denoise hook failures:** If an injected `_denoise_voice` implementation raises at runtime, log a Rich warning and fall back to FFmpeg `afftdn=nf=-25`, same as the default hook.
 - **Subprocess I/O:** FFmpeg/ffprobe invoked via `subprocess.run` with argument lists (no shell), `check=False`, captured stderr; per-invocation timeouts (**300s** normalize, **120s** trim/audio, **60s** probe).
 - **`SourceClipInfo` in `schema.py`:** RF-02 adds probe fields additively without breaking RF-01 JSON fixtures.
 - **`SfxCue` import:** `master_voice_audio` accepts `list[SfxCue]` from `reel_factory.schema`.
@@ -118,6 +122,13 @@ uv sync --group dev
 uv run ruff check .
 uv run pytest tests/test_media_prep.py -q
 uv run pytest -q
+```
+
+Optional manual smoke (requires local FFmpeg):
+
+```bash
+uv run reel prep --input /path/to/clip.mp4
+uv run reel prep --input /path/to/clip.mp4 --target-short-edge 1080
 ```
 
 ### Risks & Mitigations
