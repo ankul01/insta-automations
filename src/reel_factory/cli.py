@@ -15,6 +15,8 @@ from rich.console import Console
 from rich.table import Table
 
 from reel_factory.media_prep import MediaPrepError, normalize_to_proxy, probe_media
+from reel_factory.qa import QaRuntimeError, QaViolation, generate_qa_artifacts
+from reel_factory.render import run_preview_pipeline
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
 from reel_factory.validator import ValidationIssue, validate_manifest
 
@@ -192,6 +194,123 @@ def prep(
 
     console.print(table)
     raise typer.Exit(code=0 if successes else 1)
+
+
+def _print_qa_violations(violations: list[QaViolation]) -> None:
+    if not violations:
+        return
+    table = Table(title="QA violations")
+    table.add_column("Code")
+    table.add_column("Severity")
+    table.add_column("Message")
+    for v in violations:
+        table.add_row(v.code, v.severity, v.message)
+    console.print(table)
+
+
+@app.command()
+def qa(
+    video: Annotated[Path, typer.Option("--video", exists=True, readable=True)],
+    manifest: Annotated[Path, typer.Option("--manifest", exists=True, readable=True)],
+    analysis: Annotated[Path, typer.Option("--analysis", exists=True, readable=True)],
+    cover: Annotated[
+        Path | None,
+        typer.Option("--cover", exists=True, readable=True),
+    ] = None,
+    out_dir: Annotated[
+        Path | None,
+        typer.Option("--out-dir", writable=True, resolve_path=True),
+    ] = None,
+    overlay_mask_dir: Annotated[
+        Path | None,
+        typer.Option("--overlay-mask-dir", exists=True, file_okay=False, resolve_path=True),
+    ] = None,
+) -> None:
+    """Run visual QA on a preview render and write qa_strip / qa_ig_mask artifacts."""
+    try:
+        manifest_model = ReelManifest.model_validate(_load_json(manifest))
+        analysis_model = AnalysisResult.model_validate(_load_json(analysis))
+    except ValidationError as exc:
+        console.print("[red]Parse error[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        console.print(f"[red]Invalid JSON: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    destination = out_dir if out_dir is not None else video.parent
+    try:
+        report = generate_qa_artifacts(
+            video,
+            manifest_model,
+            analysis_model,
+            cover,
+            destination,
+            overlay_mask_dir=overlay_mask_dir,
+        )
+    except QaRuntimeError as exc:
+        console.print(f"[red]QA failed[/red]: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_qa_violations(report.violations)
+    console.print(f"[bold]QA IG mask:[/bold] {report.qa_ig_mask_path}")
+    raise typer.Exit(code=0 if report.passed else 1)
+
+
+@app.command()
+def render(
+    mode: Annotated[str, typer.Option("--mode")] = "preview",
+    manifest: Annotated[Path, typer.Option("--manifest", exists=True, readable=True)] = ...,
+    analysis: Annotated[Path, typer.Option("--analysis", exists=True, readable=True)] = ...,
+    source: Annotated[
+        Path | None,
+        typer.Option("--source", exists=True, readable=True),
+    ] = None,
+    output: Annotated[Path | None, typer.Option("--output", writable=True)] = None,
+    cover: Annotated[
+        Path | None,
+        typer.Option("--cover", exists=True, readable=True),
+    ] = None,
+    skip_qa: Annotated[bool, typer.Option("--skip-qa", help="Skip post-render visual QA.")] = False,
+) -> None:
+    """Render reel output (preview mode scales to 540×960 and runs QA by default)."""
+    if mode != "preview":
+        console.print("[red]only --mode preview is supported in this release[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        manifest_model = ReelManifest.model_validate(_load_json(manifest))
+        analysis_model = AnalysisResult.model_validate(_load_json(analysis))
+    except ValidationError as exc:
+        console.print("[red]Parse error[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        console.print(f"[red]Invalid JSON: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    src = source or Path(manifest_model.segments[0].source_path or ".")
+    if not src.is_file():
+        console.print(f"[red]source video not found: {src}[/red]")
+        raise typer.Exit(code=1)
+    out_video = output or Path.cwd() / "work" / manifest_model.reel_id / "preview.mp4"
+
+    try:
+        ig_mask, passed = run_preview_pipeline(
+            source_video=src,
+            manifest=manifest_model,
+            analysis=analysis_model,
+            output_video=out_video,
+            cover_path=cover,
+            skip_qa=skip_qa,
+        )
+    except QaRuntimeError as exc:
+        console.print(f"[red]render failed[/red]: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if ig_mask is not None:
+        console.print(f"[bold]QA IG mask:[/bold] {ig_mask}")
+    raise typer.Exit(code=0 if passed else 1)
 
 
 if __name__ == "__main__":
