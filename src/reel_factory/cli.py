@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from reel_factory.media_prep import MediaPrepError, normalize_to_proxy, probe_media
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
 from reel_factory.validator import ValidationIssue, validate_manifest
 
@@ -125,6 +126,72 @@ def validate(
 
     has_errors = any(i.severity == "error" for i in issues)
     raise typer.Exit(code=1 if has_errors else 0)
+
+
+_PREP_EXTENSIONS = {".mp4", ".mov", ".MOV", ".m4v"}
+
+
+def _collect_prep_inputs(input_path: Path) -> list[Path]:
+    if input_path.is_file():
+        return [input_path]
+    if not input_path.is_dir():
+        return []
+    files: list[Path] = []
+    for child in sorted(input_path.iterdir()):
+        if child.is_file() and child.suffix in _PREP_EXTENSIONS:
+            files.append(child)
+        elif child.is_file():
+            console.print(f"[yellow]skipping unsupported file[/yellow] {child.name}")
+    return files
+
+
+@app.command()
+def prep(
+    input_path: Annotated[Path, typer.Option("--input", exists=True, readable=True)],
+    cache_dir: Annotated[
+        Path,
+        typer.Option("--cache-dir", writable=True, resolve_path=True),
+    ] = Path(".cache/proxies"),
+    target_short_edge: Annotated[
+        int | None,
+        typer.Option("--target-short-edge"),
+    ] = None,
+) -> None:
+    """Normalize source media into cached BT.709 proxies."""
+    sources = _collect_prep_inputs(input_path)
+    if not sources:
+        console.print("[red]no media inputs found[/red]")
+        raise typer.Exit(code=1)
+
+    table = Table(title="Proxy prep")
+    table.add_column("Source")
+    table.add_column("WxH")
+    table.add_column("FPS")
+    table.add_column("HDR")
+    table.add_column("Proxy")
+
+    successes = 0
+    for src in sources:
+        try:
+            info = probe_media(src)
+            proxy = normalize_to_proxy(
+                src,
+                cache_dir,
+                target_short_edge=target_short_edge,
+            )
+            table.add_row(
+                src.name,
+                f"{info.width}×{info.height}",
+                f"{info.fps:.2f}" if info.fps else "—",
+                "yes" if info.is_hdr else "no",
+                str(proxy),
+            )
+            successes += 1
+        except MediaPrepError as exc:
+            console.print(f"[red]failed[/red] {src.name}: {exc}")
+
+    console.print(table)
+    raise typer.Exit(code=0 if successes else 1)
 
 
 if __name__ == "__main__":
