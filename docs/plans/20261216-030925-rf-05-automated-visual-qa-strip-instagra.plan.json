@@ -1,0 +1,50 @@
+{
+  "plan_id": "20261216-030925-rf-05-automated-visual-qa-strip-instagra",
+  "slug": "rf-05-automated-visual-qa-strip-instagra",
+  "title": "RF-05: Automated Visual QA Strip & Instagram Reels Safe-Zone Collision Detector",
+  "status": "draft",
+  "created_at": "2026-12-16T03:09:25Z",
+  "requirement_ref": "RF-05",
+  "deploy_mode": "local",
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf05-visual-qa",
+          "title": "Implement reel_factory QA strip, IG dead-zone collision checks, CLI, and preview hook",
+          "type": "engine",
+          "description": "Add src/reel_factory/qa.py with generate_qa_artifacts (6-frame 3x2 qa_strip.jpg, qa_ig_mask.jpg with IG dead zones and chin guideline, programmatic rect and alpha-mask collision checks, qa_report.json). Wire reel qa in cli.py (exit 0/1), auto-run QA after reel render --mode preview with --skip-qa escape hatch. Add pillow/numpy deps as needed. Implement tests/test_qa.py for pass, bottom-zone fail (y~1550), right-rail fail (x~950,y~1200), and chin fail in full_bleed_chin_safe. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            "src/reel_factory/qa.py",
+            "src/reel_factory/cli.py",
+            "src/reel_factory/render.py",
+            "src/reel_factory/__init__.py",
+            "tests/test_qa.py",
+            "tests/fixtures/qa/"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "uv run pytest tests/test_qa.py passes with compliant synthetic preview (passed true, qa_strip.jpg, qa_ig_mask.jpg, qa_report.json present).",
+            "Synthetic overlay at bottom IG zone (y=1550) and PiP/overlay at x=950,y=1200 fail with passed false and actionable violation messages.",
+            "Synthetic full_bleed_chin_safe overlay above chin_y_p95+40 fails with passed false.",
+            "uv run ruff check . passes.",
+            "reel qa exits 0 on pass and 1 on failures; reel render --mode preview auto-runs QA and prints qa_ig_mask.jpg path unless --skip-qa."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_qa.py -q",
+            "uv run pytest -q"
+          ]
+        }
+      ]
+    }
+  ]
+}
