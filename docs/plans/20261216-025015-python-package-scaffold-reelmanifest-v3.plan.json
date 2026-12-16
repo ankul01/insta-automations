@@ -7,6 +7,15 @@
   "revised_at": "2026-12-16T03:07:00Z",
   "requirement_ref": "RF-01",
   "deploy_mode": "local",
+  "revision_notes": [
+    "P0: pip_position on broll/montage_broll only; speaker must use none",
+    "P0: source vs output timelines; ERR_OUTRO_SPLIT and ERR_REWIND_BUDGET use output windows and speaker-source mapping",
+    "P0: build_dynamic_manifest_schema enum on anyOf string branch; preserve null for speaker segments",
+    "P1: ERR_FLASH_WORD_COUNT only in validate_manifest; ERR_MISSING_BROLL_INDEX in validate_manifest(broll_index=None)",
+    "P1: ERR_CONSECUTIVE_BROLL accumulates intervening speaker output; montage_broll resets chain",
+    "P1: ERR_CLUTTER_CAP counts overlays without rect; CtaSpec.visible_start_sec optional",
+    "P2: recursive gitignore globs; OverlayRect bounds; test JSON Schema dict structure directly"
+  ],
   "waves": [
     {
       "wave": 1,
