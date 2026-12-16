@@ -128,7 +128,7 @@ def validate(
     raise typer.Exit(code=1 if has_errors else 0)
 
 
-_PREP_EXTENSIONS = {".mp4", ".mov", ".MOV", ".m4v"}
+_PREP_EXTENSIONS = {".mp4", ".mov", ".m4v"}
 
 
 def _collect_prep_inputs(input_path: Path) -> list[Path]:
@@ -138,7 +138,7 @@ def _collect_prep_inputs(input_path: Path) -> list[Path]:
         return []
     files: list[Path] = []
     for child in sorted(input_path.iterdir()):
-        if child.is_file() and child.suffix in _PREP_EXTENSIONS:
+        if child.is_file() and child.suffix.lower() in _PREP_EXTENSIONS:
             files.append(child)
         elif child.is_file():
             console.print(f"[yellow]skipping unsupported file[/yellow] {child.name}")

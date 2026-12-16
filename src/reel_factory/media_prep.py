@@ -60,7 +60,13 @@ def _run_subprocess(
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MediaPrepError(f"{context} failed") from exc
     if proc.returncode != 0:
-        raise MediaPrepError(f"{context} failed")
+        stderr_tail = "\n".join(
+            line for line in (proc.stderr or "").splitlines()[-8:] if line.strip()
+        )
+        detail = f"{context} failed"
+        if stderr_tail:
+            detail = f"{detail}: {stderr_tail}"
+        raise MediaPrepError(detail)
     return proc
 
 
@@ -318,6 +324,8 @@ def prep_speaker_av(
     end: float,
 ) -> Path:
     """Trim a normalized proxy to [start, end) with locked A/V."""
+    if start < 0:
+        raise ValueError("start must be non-negative")
     if end <= start:
         raise ValueError("end must be greater than start")
 
@@ -383,14 +391,19 @@ def _probe_audio_duration(path: Path) -> float:
     return float((proc.stdout or "0").strip())
 
 
-def _loudnorm_first_pass(voice_wav: Path) -> dict[str, str]:
+def _loudnorm_first_pass(voice_wav: Path, denoise: str) -> dict[str, str]:
+    pre_loudnorm = (
+        f"highpass=f=80,{denoise},"
+        "acompressor=threshold=-18dB:ratio=3:attack=5:release=50,"
+        "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json"
+    )
     argv = [
         "ffmpeg",
         "-hide_banner",
         "-i",
         str(voice_wav),
         "-af",
-        "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json",
+        pre_loudnorm,
         "-f",
         "null",
         "-",
@@ -450,7 +463,7 @@ def master_voice_audio(
         fade_out_start = max(0.0, duration - fade_out_d)
         fade_filters.append(f"afade=t=out:st={fade_out_start}:d={fade_out_d}")
 
-    loudnorm_stats = _loudnorm_first_pass(voice)
+    loudnorm_stats = _loudnorm_first_pass(voice, denoise)
     loudnorm_second = (
         "loudnorm=I=-14:TP=-1.5:LRA=11"
         f":measured_I={loudnorm_stats['input_i']}"

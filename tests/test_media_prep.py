@@ -15,6 +15,7 @@ from reel_factory.cli import app
 from reel_factory.media_prep import (
     LIP_SYNC_MAX_DELTA_SEC,
     MediaPrepError,
+    _resolve_sfx_path,
     concat_av_segments,
     master_voice_audio,
     normalize_to_proxy,
@@ -123,7 +124,7 @@ def _measure_lufs(wav_path: Path) -> float:
     import json
 
     payload = json.loads(match.group(0))
-    return float(payload["output_i"])
+    return float(payload["input_i"])
 
 
 def test_probe_media_sdr(synthetic_av_clip: Path) -> None:
@@ -238,6 +239,18 @@ def test_master_voice_audio_lufs_and_limiter(
     assert lufs == pytest.approx(-14.0, abs=1.5)
     assert _ffprobe_field(out, "stream=sample_rate", stream="a:0") == "48000"
     assert _stream_count(out, "audio") == 1
+
+
+def test_resolve_sfx_path_rejects_symlink_outside_dir(
+    sfx_wav_dir: Path,
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(b"RIFF")
+    link = sfx_wav_dir / "escape.wav"
+    link.symlink_to(outside)
+    with pytest.raises(MediaPrepError, match="invalid SFX kind"):
+        _resolve_sfx_path(sfx_wav_dir, "escape")
 
 
 def test_master_voice_audio_rejects_unsafe_sfx_kind(
