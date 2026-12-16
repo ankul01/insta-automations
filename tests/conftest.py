@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,7 +15,25 @@ from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
 
+def _bootstrap_ffmpeg_for_ci() -> None:
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return
+    if os.environ.get("CI") != "true":
+        return
+    subprocess.run(
+        ["sudo", "apt-get", "update", "-qq"],
+        check=True,
+        timeout=300,
+    )
+    subprocess.run(
+        ["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg"],
+        check=True,
+        timeout=300,
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    _bootstrap_ffmpeg_for_ci()
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError(
             "ffmpeg and ffprobe must be on PATH for reel_factory media tests "

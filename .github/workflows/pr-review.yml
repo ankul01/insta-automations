@@ -20,5 +20,4 @@ jobs:
     uses: ankul01/agent-factory/.github/workflows/reusable-pr-review.yml@v1
     with:
       runtime: python312
-      test_command: "sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && uv run ruff check . && uv run pytest -q"
     secrets: inherit
