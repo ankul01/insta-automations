@@ -1,0 +1,124 @@
+{
+  "schema_version": "3.0",
+  "reel_id": "reel2-hindi-parenting-demo",
+  "framing_mode": "standard_safe",
+  "top_header_text": "Screen-Free Parenting",
+  "hook_badge_text": "5 min daily habit",
+  "cover_frame": {
+    "source_path": "Raw/talking_head_parenting.mp4",
+    "timestamp_sec": 1.5,
+    "title": "Screen-Free Wins"
+  },
+  "cta": {
+    "handle": "@parenting.hindi",
+    "tagline": "Follow for daily tips",
+    "fade_in_sec": 0.2,
+    "visible_start_sec": 31.2
+  },
+  "segments": [
+    {
+      "type": "speaker",
+      "source_path": "Raw/talking_head_parenting.mp4",
+      "start": 0.0,
+      "end": 10.0,
+      "pip_position": "none"
+    },
+    {
+      "type": "broll",
+      "broll_clip_id": "broll_toys",
+      "start": 0.0,
+      "end": 4.0,
+      "pip_position": "bottom_left"
+    },
+    {
+      "type": "speaker",
+      "source_path": "Raw/talking_head_parenting.mp4",
+      "start": 10.0,
+      "end": 14.0,
+      "pip_position": "none"
+    },
+    {
+      "type": "broll",
+      "broll_clip_id": "broll_park",
+      "start": 0.0,
+      "end": 3.0,
+      "pip_position": "top_left"
+    },
+    {
+      "type": "montage_broll",
+      "broll_clip_id": "broll_book",
+      "start": 1.0,
+      "end": 3.0,
+      "pip_position": "bottom_left"
+    },
+    {
+      "type": "speaker",
+      "source_path": "Raw/talking_head_parenting.mp4",
+      "start": 14.0,
+      "end": 19.0,
+      "pip_position": "none"
+    },
+    {
+      "type": "broll",
+      "broll_clip_id": "broll_toys",
+      "start": 2.0,
+      "end": 5.0,
+      "pip_position": "bottom_left"
+    },
+    {
+      "type": "speaker",
+      "source_path": "Raw/talking_head_parenting.mp4",
+      "start": 19.0,
+      "end": 22.0,
+      "pip_position": "none",
+      "is_final_outro": true
+    }
+  ],
+  "overlays": [
+    {
+      "type": "flash_card",
+      "start": 1.0,
+      "end": 4.0,
+      "rect": {"x1": 80, "y1": 300, "x2": 720, "y2": 520},
+      "text": "Screen free play works"
+    },
+    {
+      "type": "info_card",
+      "start": 11.0,
+      "end": 14.0,
+      "rect": {"x1": 100, "y1": 320, "x2": 800, "y2": 700},
+      "title": "Try this today",
+      "bullets": [
+        {"text": "10 min floor play", "start": 11.0, "end": 12.5},
+        {"text": "No screens nearby", "start": 12.5, "end": 14.0}
+      ]
+    },
+    {
+      "type": "flash_card",
+      "start": 20.0,
+      "end": 23.0,
+      "rect": null,
+      "text": "Keep routines simple"
+    },
+    {
+      "type": "cta",
+      "start": 31.2,
+      "end": 34.0,
+      "rect": {"x1": 120, "y1": 1200, "x2": 880, "y2": 1400},
+      "handle": "@parenting.hindi",
+      "tagline": "Follow for daily tips"
+    }
+  ],
+  "caption_highlights": [
+    {"text": "screen-free", "start": 2.0, "end": 4.5}
+  ],
+  "rewinds": [
+    {"at_sec": 11.0, "duration_sec": 0.4, "sfx": "whoosh"},
+    {"at_sec": 19.0, "duration_sec": 0.3, "sfx": "whoosh"},
+    {"at_sec": 29.0, "duration_sec": 0.35, "sfx": "whoosh"}
+  ],
+  "sfx_cues": [
+    {"at_sec": 10.0, "kind": "whoosh", "gain_db": -16.0},
+    {"at_sec": 18.0, "kind": "pop", "gain_db": -18.0}
+  ]
+}

@@ -1,0 +1,15 @@
+.venv/
+.cache/
+work/
+Raw/**/*.mp4
+Raw/**/*.mov
+Raw/**/*.MOV
+Broll/**/*.mp4
+Broll/**/*.mov
+Broll/**/*.MOV
+Export/**/*.mp4
+Export/**/*.jpg
+Export/**/*.srt
+Export/**/*.txt
+__pycache__/
+.pytest_cache/
