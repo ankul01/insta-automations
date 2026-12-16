@@ -38,6 +38,11 @@ class SourceClipInfo(BaseModel):
 
     source_path: str
     duration: float
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    color_transfer: str | None = None
+    is_hdr: bool = False
 
 
 class AnalysisResult(BaseModel):
