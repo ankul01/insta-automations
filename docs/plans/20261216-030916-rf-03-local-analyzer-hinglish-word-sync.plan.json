@@ -1,0 +1,65 @@
+{
+  "plan_id": "20261216-030916-rf-03-local-analyzer-hinglish-word-sync",
+  "slug": "rf-03-local-analyzer-hinglish-word-sync",
+  "title": "RF-03: Local Analyzer (Hinglish Word Sync + MediaPipe Chin) & B-Roll Contact Sheet Prep",
+  "status": "draft",
+  "created_at": "2026-12-16T03:09:16Z",
+  "revised_at": "2026-12-16T18:27:02Z",
+  "requirement_ref": "RF-03",
+  "deploy_mode": "local",
+  "depends_on_plan": "20261216-025015-python-package-scaffold-reelmanifest-v3",
+  "depends_on_merged": ["RF-02 media_prep and reel prep on main"],
+  "revision_notes": [
+    "Rebase on merged RF-02: probe_media(), SourceClipInfo.source_path, preserve reel prep and conftest.py",
+    "Schema: optional input_fingerprint, BrollClipMeta sha256/filename; golden reel2 JSON still parses",
+    "PauseWindow.duration; FaceMetrics int chin_y_p95 + frame_width/height 1080x1920",
+    "mlx-whisper PEP 508 darwin arm64; MLX HF repos large-v3-turbo / base-mlx fallback",
+    "input_fingerprint: primary file stream hash + rf03-v1 only",
+    "B-roll frames via FFmpeg image2pipe; ImageOps.contain on 320x540 tiles",
+    "AC3: high outlier y=1700; MediaPipe FPS fallback, RGB, 240 frame cap; detect_pauses EOF silence_start",
+    "Video discovery: case-insensitive .mp4 .mov .m4v top-level only"
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf03-analyze-broll-prep",
+          "title": "Local analyzer, chin metrics, and b-roll contact sheets",
+          "type": "engine",
+          "description": "Rebase on merged RF-02. Add analyzer/media deps to pyproject.toml (mlx-whisper mac extra with PEP 508 marker). Add backward-compatible optional schema fields. Implement reel_factory/analyze.py (ffmpeg WAV, silencedetect pauses with duration + EOF handling, FasterWhisper/MLX with valid HF repo IDs and ndarray guard, MediaPipe Tasks chin sampling with guards, primary-only input_fingerprint cache, probe_media for primary selection). Implement reel_factory/broll_prep.py (FFmpeg frame extract, ImageOps.contain contact sheets, upsert_broll_entry). Extend cli.py additively with reel analyze and reel broll-prep while keeping doctor, validate, prep. Add offline pytest with mocked backends. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            "src/reel_factory/schema.py",
+            "src/reel_factory/analyze.py",
+            "src/reel_factory/broll_prep.py",
+            "src/reel_factory/cli.py",
+            "tests/test_analyze.py",
+            "tests/test_broll_prep.py"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "detect_pauses() finds a synthetic 0.6s gap and sets PauseWindow.duration=round(end-start, 4); handles trailing silence_start at EOF.",
+            "examples/reel2_*.json still parse as AnalysisResult with extra=forbid after optional schema fields.",
+            "analyze_reel() writes valid AnalysisResult v3.0 with source_path, face frame dimensions, input_fingerprint; cache skips backends on second call; sibling text files do not bust fingerprint.",
+            "chin_y_p95 resists one high outlier (20x800 + 1x1700 → p95 < 900); safe_y_min clamps at 250 and 1480.",
+            "prepare_broll_sheets() uses FFmpeg frames and aspect-preserving tiles; 960x540 JPEG for new clips; skips after upsert_broll_entry().",
+            "uv run pytest tests/test_analyze.py tests/test_broll_prep.py and full pytest pass with no network.",
+            "uv run ruff check . passes cleanly."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_analyze.py tests/test_broll_prep.py -q",
+            "uv run pytest -q"
+          ]
+        }
+      ]
+    }
+  ]
+}
