@@ -90,3 +90,19 @@ def test_validate_manifest_with_errors_exit_one(tmp_path: Path) -> None:
         ],
     )
     assert result.exit_code == 1
+
+
+def test_prep_rejects_non_positive_target_short_edge(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"stub")
+    result = runner.invoke(
+        app,
+        [
+            "prep",
+            "--input",
+            str(clip),
+            "--target-short-edge",
+            "0",
+        ],
+    )
+    assert result.exit_code != 0

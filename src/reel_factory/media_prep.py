@@ -16,6 +16,7 @@ from reel_factory.schema import SfxCue, SourceClipInfo
 
 PROXY_NORM_VERSION = "rf02-v2"
 HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
+_SFX_KIND_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 LIP_SYNC_MAX_DELTA_SEC = 0.04
 PROXY_AUDIO_RATE = 48000
 PROXY_AUDIO_CHANNELS = 2
@@ -410,6 +411,16 @@ def _loudnorm_first_pass(voice_wav: Path) -> dict[str, str]:
     return {k: str(v) for k, v in payload.items()}
 
 
+def _resolve_sfx_path(sfx_dir: Path, kind: str) -> Path:
+    if not _SFX_KIND_PATTERN.fullmatch(kind):
+        raise MediaPrepError("invalid SFX kind")
+    root = sfx_dir.resolve()
+    sfx_path = (root / f"{kind}.wav").resolve()
+    if not sfx_path.is_relative_to(root):
+        raise MediaPrepError("invalid SFX kind")
+    return sfx_path
+
+
 def _resolve_denoise_filter() -> str:
     try:
         return _denoise_voice("voice")
@@ -461,7 +472,7 @@ def master_voice_audio(
 
     argv: list[str] = ["ffmpeg", "-hide_banner", "-y", "-i", str(voice)]
     for cue in sfx_cues:
-        sfx_path = sfx_dir / f"{cue.kind}.wav"
+        sfx_path = _resolve_sfx_path(sfx_dir, cue.kind)
         if not sfx_path.is_file():
             raise MediaPrepError(f"SFX file missing: {sfx_path}")
         argv.extend(["-i", str(sfx_path)])
