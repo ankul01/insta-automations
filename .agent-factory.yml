@@ -1,6 +1,7 @@
 archetype: general
 deploy_mode: local
 test_command: "uv run ruff check . && uv run pytest -q"
+setup_command: "sudo apt-get update && sudo apt-get install -y ffmpeg"
 protected_paths:
   - ".github/workflows/**"
   - ".agent-factory.yml"
