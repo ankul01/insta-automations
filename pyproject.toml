@@ -4,7 +4,11 @@ version = "0.1.0"
 description = "ReelManifest v3.0 schema, guardrail validator, and reel CLI (RF-01)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "faster-whisper>=1.0",
+    "mediapipe>=0.10.14",
     "numpy>=1.26",
+    "opencv-python-headless>=4.10",
+    "pillow>=10.4",
     "pydantic>=2.7",
     "rich>=13.7",
     "soundfile>=0.12",
@@ -12,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mac = [] # future mlx-whisper
+mac = ["mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 media = [] # Phase 2-4 media tooling
 
 [project.scripts]
