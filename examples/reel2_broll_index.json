@@ -1,0 +1,29 @@
+{
+  "schema_version": "3.0",
+  "clips": {
+    "broll_book": {
+      "source_path": "Broll/book_reading.mp4",
+      "duration": 12.0,
+      "keywords": ["book", "reading", "parenting"],
+      "best_start": 1.0,
+      "best_end": 8.0,
+      "cover_score": 0.82
+    },
+    "broll_park": {
+      "source_path": "Broll/park_play.mp4",
+      "duration": 15.0,
+      "keywords": ["park", "outdoor", "kids"],
+      "best_start": 2.0,
+      "best_end": 10.0,
+      "cover_score": 0.77
+    },
+    "broll_toys": {
+      "source_path": "Broll/toys_floor.mp4",
+      "duration": 10.0,
+      "keywords": ["toys", "play", "home"],
+      "best_start": 0.5,
+      "best_end": 6.0,
+      "cover_score": 0.71
+    }
+  }
+}
