@@ -4,15 +4,19 @@
   "title": "RF-04: Pure-Python Motion Renderer (pycaps + Pillow/FFmpeg) & Publishing Kit Exporter",
   "status": "draft",
   "created_at": "2026-12-16T03:09:29Z",
+  "revised_at": "2026-12-16T18:30:14Z",
   "requirement_ref": "RF-04",
   "deploy_mode": "local",
   "revision_notes": [
-    "Precondition: RF-01 reel_factory schema, validator, CLI, and examples must exist on the integration branch",
-    "Zero ffmpeg drawtext: all typography via Pillow/pycaps and overlay compositing",
-    "pycaps optional via [captions] extra; PictexSubtitleRenderer default; Pillow kinetic fallback mandatory",
-    "CI ffmpeg via imageio-ffmpeg dev dep without editing protected workflows",
-    "Preview mode writes work/*_preview.mp4 only; publishing kit exports on final mode only",
-    "Promote validator output-timeline helpers to public aliases for render mapping"
+    "Precondition: RF-01 and RF-02 merged on main (schema, validator, cli prep/doctor/validate, media_prep, conftest ffmpeg guard)",
+    "Preserve RF-02 media_prep.py; new timeline_audio.py assembles J-cut voice bus and calls master_voice_audio unchanged",
+    "Scratch only under work/<reel_id>/_render_tmp/; never purge work/<reel_id>/",
+    "Segment joins via media_prep.concat_av_segments filter_complex concat only; ban concat demuxer",
+    "Framed mode: horizontal 4:3 1080x810 at y~260..1070; caption band y=1090..1480; cover titles y=260..420",
+    "In-place rewinds; optional TimelineSegment.speaker_sync_start for B-roll PiP",
+    "Pillow phrase-chunk kinetic captions default; captions during b-roll; suppress only flash_card; no imageio-ffmpeg",
+    "Optional pycaps extra only if uv lock stays green; pycaps path tested via mock",
+    "Committed valid assets/sfx/whoosh.wav and pop.wav; strict _resolve_sfx_path preserved"
   ],
   "waves": [
     {
@@ -22,7 +26,7 @@
           "id": "task-rf04-render-engine",
           "title": "Pure-Python motion renderer, captions, cards, and publishing kit exporter",
           "type": "engine",
-          "description": "Add templates/captions.css; implement src/reel_factory/cards.py, captions.py, media_prep.py, and render.py with render_reel preview/final modes (540x960 and 1080x1920), FFmpeg overlay graphs without drawtext, PiP bottom_left/top_left only, micro-zoom, J-cut audio via media_prep.master_voice_audio at -14 LUFS, info-card bullet ease-out overlays, CTA fade on unsplit final outro, and publishing kit exports (.mp4, .srt, _cards.txt, _cover.jpg). Wire optional pycaps [captions] extra with PictexSubtitleRenderer and automatic Pillow fallback. Extend cli.py with reel render; update pyproject.toml (pillow, optional pycaps, dev imageio-ffmpeg) and bundle OFL fonts under assets/fonts/. Add tests/test_render.py with synthetic lavfi fixtures, filter-graph no-drawtext assertions, invalid-manifest gate, and ffprobe dimension checks. Promote validator output-timeline helpers to public aliases only. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "description": "Add templates/captions.css; implement cards.py, captions.py (Pillow phrase-chunk kinetic default, optional pycaps), timeline_audio.py (J-cut assemble + delegate to RF-02 master_voice_audio), and render.py with preview/final modes, in-place rewinds, horizontal 4:3 framing, PiP with speaker_sync_start, micro_zoom 2x zoompan at fps=30, filter_complex concat via concat_av_segments only, and publishing kit exports. Extend schema.py with optional speaker_sync_start; extend cli.py with reel render without changing doctor/validate/prep. Update pyproject.toml (pillow, lock-safe optional captions). Bundle OFL fonts and valid assets/sfx wavs. Add tests/test_render.py using conftest synthetic fixtures and system ffmpeg/ffprobe. Promote validator timeline helpers to public aliases. Do not modify media_prep.py, .github/workflows/**, or .agent-factory.yml.",
           "depends_on": [],
           "owned_paths": [
             "pyproject.toml",
@@ -31,8 +35,9 @@
             "assets/sfx/",
             "src/reel_factory/cards.py",
             "src/reel_factory/captions.py",
-            "src/reel_factory/media_prep.py",
+            "src/reel_factory/timeline_audio.py",
             "src/reel_factory/render.py",
+            "src/reel_factory/schema.py",
             "src/reel_factory/cli.py",
             "src/reel_factory/validator.py",
             "tests/test_render.py",
@@ -40,17 +45,18 @@
           ],
           "protected_paths": [
             ".github/workflows/**",
-            ".agent-factory.yml"
+            ".agent-factory.yml",
+            "src/reel_factory/media_prep.py"
           ],
           "skills": [],
           "acceptance_criteria": [
-            "uv run pytest tests/test_render.py passes offline using synthetic FFmpeg lavfi fixtures (system or imageio-ffmpeg binary).",
-            "Preview render produces valid 540x960 MP4 under work/<reel_id>/; final render produces 1080x1920 30fps yuv420p MP4 plus non-empty Export/<id>.srt, Export/<id>_cards.txt, and Export/<id>_cover.jpg.",
-            "Both framing_mode framed_4x3_top_header and full_bleed_chin_safe render without error.",
-            "Generated FFmpeg filter graphs contain zero occurrences of drawtext (case-insensitive).",
-            "Invalid manifest with validator severity error is rejected before any FFmpeg subprocess runs.",
-            "uv run ruff check . passes cleanly.",
-            "reel render CLI is registered; existing doctor and validate commands remain unchanged."
+            "uv sync --group dev succeeds on Python 3.12 without requiring captions extra.",
+            "uv run pytest tests/test_render.py passes offline with system ffmpeg/ffprobe (conftest guard).",
+            "Preview render produces 540x960 MP4 under work/<reel_id>/; scratch only in _render_tmp/; final produces 1080x1920 30fps yuv420p plus Export sidecars.",
+            "framed_4x3_top_header uses horizontal 4:3 (e.g. 1080x810); full_bleed_chin_safe renders; rewind does not lengthen output duration.",
+            "FFmpeg graphs/argv contain no drawtext and no concat demuxer; joins use concat_av_segments.",
+            "Invalid manifest rejected before subprocess; uv run ruff check . passes.",
+            "reel render registered; doctor, validate, and prep unchanged."
           ],
           "verification_commands": [
             "uv sync --group dev",
