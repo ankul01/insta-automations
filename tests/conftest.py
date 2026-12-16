@@ -91,6 +91,8 @@ def synthetic_av_clip(tmp_media_dir: Path) -> Path:
             "libx264",
             "-pix_fmt",
             "yuv420p",
+            "-movflags",
+            "+write_colr",
             "-c:a",
             "aac",
             str(out),
@@ -144,6 +146,8 @@ def synthetic_hdr_clip(tmp_media_dir: Path) -> Path:
             "bt2020nc",
             "-color_trc",
             "smpte2084",
+            "-movflags",
+            "+write_colr",
             str(out),
         ]
     )
@@ -173,6 +177,8 @@ def synthetic_portrait_clip(tmp_media_dir: Path) -> Path:
             "yuv420p",
             "-c:a",
             "aac",
+            "-movflags",
+            "+write_colr",
             str(out),
         ]
     )

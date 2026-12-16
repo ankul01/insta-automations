@@ -129,10 +129,13 @@ def probe_media(path: Path) -> SourceClipInfo:
     height = int(video.get("height", 0))
     fps = _parse_fps(video.get("avg_frame_rate")) or _parse_fps(video.get("r_frame_rate"))
 
-    color_transfer = video.get("color_transfer")
-    if not color_transfer:
-        tags = video.get("tags") or {}
-        color_transfer = tags.get("color_transfer")
+    tags = video.get("tags") or {}
+    color_transfer = (
+        video.get("color_transfer")
+        or video.get("color_trc")
+        or tags.get("color_transfer")
+        or tags.get("color_trc")
+    )
 
     is_hdr = bool(color_transfer in HDR_TRANSFERS)
 
@@ -275,6 +278,8 @@ def normalize_to_proxy(
             "bt709",
             "-colorspace",
             "bt709",
+            "-movflags",
+            "+write_colr",
             "-c:a",
             "aac",
             "-ar",
@@ -340,6 +345,8 @@ def prep_speaker_av(
         "libx264",
         "-pix_fmt",
         "yuv420p",
+        "-movflags",
+        "+write_colr",
         "-c:a",
         "aac",
         "-ar",
@@ -514,6 +521,8 @@ def concat_av_segments(segment_paths: list[Path], output_path: Path) -> Path:
             "libx264",
             "-pix_fmt",
             "yuv420p",
+            "-movflags",
+            "+write_colr",
             "-c:a",
             "aac",
             "-ar",
