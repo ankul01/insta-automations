@@ -1,0 +1,51 @@
+{
+  "plan_id": "20261216-030549-rf-02-media-proxy-normalizer-voice-first",
+  "slug": "rf-02-media-proxy-normalizer-voice-first",
+  "title": "RF-02: Media Proxy Normalizer & Voice-First Audio Engine",
+  "status": "draft",
+  "created_at": "2026-12-16T03:05:49Z",
+  "revised_at": "2026-12-16T03:17:38Z",
+  "requirement_ref": "RF-02",
+  "deploy_mode": "local",
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf02-media-prep",
+          "title": "Media proxy normalizer, voice-first audio, prep CLI, and offline tests",
+          "type": "engine",
+          "description": "Implement media_prep.py with streaming SHA-256 cache (PROXY_NORM_VERSION + target_short_edge), atomic .tmp.mp4 writes, HDR zscale+tonemap or explicit bt709 flags (no colorspace filter, no tonemap without zscale), target_short_edge 9:16 scaling after tone-map, standardized 48k stereo audio (anullsrc for audio-less sources), prep_speaker_av trim/setpts lock, master_voice_audio with two-pass loudnorm forced to 48k stereo, SFX adelay/aformat, amix duration=first or bypass, alimiter=limit=0.841:level=false, injectable _denoise_voice defaulting to afftdn, concat with setsar=1. pyproject: numpy/soundfile only; media extra stays []. CLI reel prep --target-short-edge. Tests require ffmpeg on PATH (no skip), >=3s LUFS fixtures, mock denoise hook. Never drawtext. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            "src/reel_factory/media_prep.py",
+            "src/reel_factory/schema.py",
+            "src/reel_factory/cli.py",
+            "tests/test_media_prep.py",
+            "tests/conftest.py"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "uv sync --group dev succeeds without deepfilternet-slim in pyproject.",
+            "normalize_to_proxy: stream hash cache, os.replace atomicity, 30fps yuv420p bt709 metadata, 48k stereo (anullsrc if no audio), target_short_edge portrait/landscape scale after HDR branch.",
+            "prep_speaker_av: trim/atrim filter graph; A/V duration delta <= 0.04s.",
+            "master_voice_audio: -14 ± 1.5 LUFS on >=3s fixtures; 48k stereo out; alimiter=limit=0.841:level=false; empty sfx bypasses amix; _denoise_voice mock test.",
+            "concat_av_segments: three segments including audio-less proxy; setsar=1.",
+            "conftest fails if ffmpeg missing; uv run ruff check . and pytest pass offline."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_media_prep.py -q",
+            "uv run pytest -q"
+          ]
+        }
+      ]
+    }
+  ]
+}
