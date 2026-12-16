@@ -1,0 +1,65 @@
+{
+  "plan_id": "20261216-030929-rf-04-pure-python-motion-renderer-pycaps",
+  "slug": "rf-04-pure-python-motion-renderer-pycaps",
+  "title": "RF-04: Pure-Python Motion Renderer (pycaps + Pillow/FFmpeg) & Publishing Kit Exporter",
+  "status": "draft",
+  "created_at": "2026-12-16T03:09:29Z",
+  "requirement_ref": "RF-04",
+  "deploy_mode": "local",
+  "revision_notes": [
+    "Precondition: RF-01 reel_factory schema, validator, CLI, and examples must exist on the integration branch",
+    "Zero ffmpeg drawtext: all typography via Pillow/pycaps and overlay compositing",
+    "pycaps optional via [captions] extra; PictexSubtitleRenderer default; Pillow kinetic fallback mandatory",
+    "CI ffmpeg via imageio-ffmpeg dev dep without editing protected workflows",
+    "Preview mode writes work/*_preview.mp4 only; publishing kit exports on final mode only",
+    "Promote validator output-timeline helpers to public aliases for render mapping"
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf04-render-engine",
+          "title": "Pure-Python motion renderer, captions, cards, and publishing kit exporter",
+          "type": "engine",
+          "description": "Add templates/captions.css; implement src/reel_factory/cards.py, captions.py, media_prep.py, and render.py with render_reel preview/final modes (540x960 and 1080x1920), FFmpeg overlay graphs without drawtext, PiP bottom_left/top_left only, micro-zoom, J-cut audio via media_prep.master_voice_audio at -14 LUFS, info-card bullet ease-out overlays, CTA fade on unsplit final outro, and publishing kit exports (.mp4, .srt, _cards.txt, _cover.jpg). Wire optional pycaps [captions] extra with PictexSubtitleRenderer and automatic Pillow fallback. Extend cli.py with reel render; update pyproject.toml (pillow, optional pycaps, dev imageio-ffmpeg) and bundle OFL fonts under assets/fonts/. Add tests/test_render.py with synthetic lavfi fixtures, filter-graph no-drawtext assertions, invalid-manifest gate, and ffprobe dimension checks. Promote validator output-timeline helpers to public aliases only. Do not modify .github/workflows/** or .agent-factory.yml.",
+          "depends_on": [],
+          "owned_paths": [
+            "pyproject.toml",
+            "templates/",
+            "assets/fonts/",
+            "assets/sfx/",
+            "src/reel_factory/cards.py",
+            "src/reel_factory/captions.py",
+            "src/reel_factory/media_prep.py",
+            "src/reel_factory/render.py",
+            "src/reel_factory/cli.py",
+            "src/reel_factory/validator.py",
+            "tests/test_render.py",
+            "tests/fixtures/"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml"
+          ],
+          "skills": [],
+          "acceptance_criteria": [
+            "uv run pytest tests/test_render.py passes offline using synthetic FFmpeg lavfi fixtures (system or imageio-ffmpeg binary).",
+            "Preview render produces valid 540x960 MP4 under work/<reel_id>/; final render produces 1080x1920 30fps yuv420p MP4 plus non-empty Export/<id>.srt, Export/<id>_cards.txt, and Export/<id>_cover.jpg.",
+            "Both framing_mode framed_4x3_top_header and full_bleed_chin_safe render without error.",
+            "Generated FFmpeg filter graphs contain zero occurrences of drawtext (case-insensitive).",
+            "Invalid manifest with validator severity error is rejected before any FFmpeg subprocess runs.",
+            "uv run ruff check . passes cleanly.",
+            "reel render CLI is registered; existing doctor and validate commands remain unchanged."
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest tests/test_render.py -q",
+            "uv run pytest -q"
+          ]
+        }
+      ]
+    }
+  ]
+}
