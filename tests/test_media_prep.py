@@ -24,6 +24,8 @@ from reel_factory.media_prep import (
 )
 from reel_factory.schema import SfxCue
 
+_UNSAFE_SFX_KIND = "../../../etc/passwd"
+
 runner = CliRunner()
 
 
@@ -253,6 +255,29 @@ def test_master_voice_audio_lufs_and_limiter(
     assert lufs == pytest.approx(-14.0, abs=1.5)
     assert _ffprobe_field(out, "stream=sample_rate", stream="a:0") == "48000"
     assert _stream_count(out, "audio") == 1
+
+
+def test_resolve_sfx_path_rejects_symlink_outside_dir(
+    sfx_wav_dir: Path,
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(b"RIFF")
+    link = sfx_wav_dir / "escape.wav"
+    link.symlink_to(outside)
+    with pytest.raises(MediaPrepError, match="escapes sfx_dir"):
+        _resolve_sfx_path(sfx_wav_dir, "escape")
+
+
+def test_master_voice_audio_rejects_unsafe_sfx_kind(
+    narration_wav: Path,
+    sfx_wav_dir: Path,
+    tmp_media_dir: Path,
+) -> None:
+    unsafe = SfxCue.model_construct(at_sec=0.5, kind=_UNSAFE_SFX_KIND, gain_db=-20.0)
+    out = tmp_media_dir / "unsafe.wav"
+    with pytest.raises(MediaPrepError, match="invalid SFX kind"):
+        master_voice_audio(narration_wav, out, [unsafe], sfx_wav_dir)
 
 
 def test_master_voice_audio_no_sfx(

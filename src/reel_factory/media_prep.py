@@ -14,8 +14,9 @@ from rich.console import Console
 
 from reel_factory.schema import SfxCue, SourceClipInfo
 
-PROXY_NORM_VERSION = "rf02-v1"
+PROXY_NORM_VERSION = "rf02-v2"
 HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
+_SFX_KIND_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 LIP_SYNC_MAX_DELTA_SEC = 0.04
 PROXY_AUDIO_RATE = 48000
 PROXY_AUDIO_CHANNELS = 2
@@ -59,9 +60,13 @@ def _run_subprocess(
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MediaPrepError(f"{context} failed") from exc
     if proc.returncode != 0:
-        stderr_tail = "\n".join((proc.stderr or "").strip().splitlines()[-5:])
-        detail = f": {stderr_tail}" if stderr_tail else ""
-        raise MediaPrepError(f"{context} failed{detail}")
+        stderr_tail = "\n".join(
+            line for line in (proc.stderr or "").splitlines()[-8:] if line.strip()
+        )
+        detail = f"{context} failed"
+        if stderr_tail:
+            detail = f"{detail}: {stderr_tail}"
+        raise MediaPrepError(detail)
     return proc
 
 
@@ -200,7 +205,10 @@ def _build_normalize_vf(
             "zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
         )
     else:
-        parts.append("format=yuv420p")
+        parts.append(
+            "format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:"
+            "colorspace=bt709:range=tv"
+        )
 
     parts.append("fps=30")
 
@@ -391,18 +399,6 @@ def _voice_pre_loudnorm_filters(denoise: str) -> list[str]:
     ]
 
 
-def _resolve_sfx_path(sfx_dir: Path, kind: str) -> Path:
-    root = sfx_dir.resolve()
-    candidate = (sfx_dir / f"{kind}.wav").resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError as exc:
-        raise MediaPrepError("SFX path escapes sfx_dir") from exc
-    if not candidate.is_file():
-        raise MediaPrepError(f"SFX file missing: {candidate}")
-    return candidate
-
-
 def _loudnorm_first_pass(voice_wav: Path, *, denoise: str) -> dict[str, str]:
     pre_chain = ",".join(_voice_pre_loudnorm_filters(denoise))
     argv = [
@@ -430,6 +426,18 @@ def _loudnorm_first_pass(voice_wav: Path, *, denoise: str) -> dict[str, str]:
     except json.JSONDecodeError as exc:
         raise MediaPrepError("loudnorm pass 1 JSON invalid") from exc
     return {k: str(v) for k, v in payload.items()}
+
+
+def _resolve_sfx_path(sfx_dir: Path, kind: str) -> Path:
+    if not _SFX_KIND_PATTERN.fullmatch(kind):
+        raise MediaPrepError("invalid SFX kind")
+    root = sfx_dir.resolve()
+    sfx_path = (root / f"{kind}.wav").resolve()
+    if not sfx_path.is_relative_to(root):
+        raise MediaPrepError("SFX path escapes sfx_dir")
+    if not sfx_path.is_file():
+        raise MediaPrepError(f"SFX file missing: {sfx_path}")
+    return sfx_path
 
 
 def _resolve_denoise_filter() -> str:

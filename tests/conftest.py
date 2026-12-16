@@ -136,12 +136,15 @@ def synthetic_hdr_clip(tmp_media_dir: Path) -> Path:
             "lavfi",
             "-i",
             "testsrc2=duration=2:size=320x240:rate=24",
+            "-vf",
+            (
+                "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"
+                "format=yuv420p"
+            ),
             "-c:v",
             "libx264",
             "-pix_fmt",
             "yuv420p",
-            "-bsf:v",
-            "h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9",
             "-movflags",
             "+write_colr",
             str(out),

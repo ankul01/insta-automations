@@ -154,7 +154,7 @@ def prep(
     ] = Path(".cache/proxies"),
     target_short_edge: Annotated[
         int | None,
-        typer.Option("--target-short-edge"),
+        typer.Option("--target-short-edge", min=1),
     ] = None,
 ) -> None:
     """Normalize source media into cached BT.709 proxies."""
