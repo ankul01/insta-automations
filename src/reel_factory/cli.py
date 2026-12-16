@@ -222,7 +222,7 @@ def analyze(
     _require_ffmpeg_tools()
     try:
         result = analyze_reel(raw, reel_id, work_dir=work_dir, force=force)
-    except (FileNotFoundError, RuntimeError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     analysis_path = work_dir / reel_id / "analysis.json"
@@ -240,7 +240,7 @@ def broll_prep(
     index: Annotated[Path, typer.Option("--index")] = Path("Broll/index.json"),
 ) -> None:
     """Generate contact sheets for b-roll clips not yet in the index."""
-    _require_ffmpeg_only()
+    _require_ffmpeg_tools()
     prepare_broll_sheets(broll_dir=broll_dir, index_path=index)
     raise typer.Exit(code=0)
 

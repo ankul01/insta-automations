@@ -36,6 +36,7 @@ FACE_LANDMARKER_URL = (
     "face_landmarker/float16/1/face_landmarker.task"
 )
 FACE_LANDMARKER_PATH = Path(".cache/models/face_landmarker.task")
+FACE_LANDMARKER_DOWNLOAD_TIMEOUT_SEC = 60
 
 _SILENCE_START = re.compile(r"silence_start:\s*([0-9.]+)")
 _SILENCE_END = re.compile(r"silence_end:\s*([0-9.]+)")
@@ -213,8 +214,11 @@ class FasterWhisperTranscriber:
         for segment in segments:
             if segment.words:
                 for w in segment.words:
+                    text = w.word.strip()
+                    if not text:
+                        continue
                     words.append(
-                        WordTiming(word=w.word.strip(), start=float(w.start), end=float(w.end))
+                        WordTiming(word=text, start=float(w.start), end=float(w.end))
                     )
         return words
 
@@ -308,7 +312,17 @@ def _ensure_face_landmarker_model() -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     try:
-        urllib.request.urlretrieve(FACE_LANDMARKER_URL, tmp)
+        with (
+            urllib.request.urlopen(
+                FACE_LANDMARKER_URL, timeout=FACE_LANDMARKER_DOWNLOAD_TIMEOUT_SEC
+            ) as response,
+            tmp.open("wb") as handle,
+        ):
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                handle.write(chunk)
         os.replace(tmp, path)
     except (OSError, urllib.error.URLError):
         if tmp.is_file():
@@ -389,6 +403,18 @@ def _input_fingerprint(primary: Path) -> str:
     return hasher.hexdigest()
 
 
+def _resolve_output_dir(work_dir: Path, reel_id: str) -> Path:
+    if not reel_id or not reel_id.strip():
+        raise ValueError("reel_id must not be empty")
+    if "/" in reel_id or "\\" in reel_id or ".." in Path(reel_id).parts:
+        raise ValueError(f"invalid reel_id: {reel_id!r}")
+    out_dir = (Path(work_dir) / reel_id).resolve()
+    work_resolved = Path(work_dir).resolve()
+    if out_dir == work_resolved or not out_dir.is_relative_to(work_resolved):
+        raise ValueError(f"invalid reel_id: {reel_id!r}")
+    return out_dir
+
+
 def _load_cached_analysis(path: Path) -> AnalysisResult | None:
     if not path.is_file():
         return None
@@ -412,7 +438,7 @@ def analyze_reel(
     raw = Path(raw_dir)
     primary = _select_primary_clip(raw)
     fingerprint = _input_fingerprint(primary)
-    out_dir = Path(work_dir) / reel_id
+    out_dir = _resolve_output_dir(Path(work_dir), reel_id)
     analysis_path = out_dir / "analysis.json"
 
     if not force:

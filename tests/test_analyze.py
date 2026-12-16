@@ -12,8 +12,10 @@ from typer.testing import CliRunner
 
 from reel_factory.analyze import (
     FasterWhisperTranscriber,
+    MlxWhisperTranscriber,
     _chin_metrics,
     _input_fingerprint,
+    _resolve_output_dir,
     analyze_reel,
     detect_pauses,
     extract_wav_16k,
@@ -276,9 +278,59 @@ def test_faster_whisper_accepts_ndarray_not_mp4(tmp_path: Path) -> None:
 
 
 def test_mlx_repo_defaults() -> None:
-    with patch("reel_factory.analyze.importlib.util.find_spec", return_value=None):
+    with (
+        patch("reel_factory.analyze.importlib.util.find_spec", return_value=None),
+        patch("faster_whisper.WhisperModel") as whisper_ctor,
+    ):
         backend = select_transcriber()
     assert backend.__class__.__name__ == "FasterWhisperTranscriber"
+    whisper_ctor.assert_called()
+
+    fake_mlx = MagicMock()
+    with (
+        patch("reel_factory.analyze.sys.platform", "darwin"),
+        patch("reel_factory.analyze.platform_machine_arm64", return_value=True),
+        patch("reel_factory.analyze.importlib.util.find_spec", return_value=object()),
+        patch.dict("sys.modules", {"mlx_whisper": fake_mlx}),
+    ):
+        mlx_backend = select_transcriber()
+    assert isinstance(mlx_backend, MlxWhisperTranscriber)
+    assert mlx_backend._repo == "mlx-community/whisper-large-v3-turbo"
+
+    fake_mlx.transcribe.side_effect = [
+        RuntimeError("primary repo unavailable"),
+        {
+            "segments": [
+                {
+                    "words": [
+                        {"word": "hello", "start": 0.0, "end": 0.5},
+                    ]
+                }
+            ]
+        },
+    ]
+    wav = Path("/tmp/fake.wav")
+    words = mlx_backend.transcribe(wav)
+    assert mlx_backend._repo == "mlx-community/whisper-base-mlx"
+    assert words[0].word == "hello"
+    assert fake_mlx.transcribe.call_args_list[0].kwargs["path_or_hf_repo"] == (
+        "mlx-community/whisper-large-v3-turbo"
+    )
+    assert fake_mlx.transcribe.call_args_list[1].kwargs["path_or_hf_repo"] == (
+        "mlx-community/whisper-base-mlx"
+    )
+
+
+def test_resolve_output_dir_rejects_path_traversal(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    assert _resolve_output_dir(work, "reel-a").name == "reel-a"
+    with pytest.raises(ValueError):
+        _resolve_output_dir(work, "../../outside")
+    with pytest.raises(ValueError):
+        _resolve_output_dir(work, "/tmp/evil")
+    with pytest.raises(ValueError):
+        _resolve_output_dir(work, "")
 
 
 def test_select_primary_clip_longest(tmp_path: Path, synthetic_av_clip: Path) -> None:

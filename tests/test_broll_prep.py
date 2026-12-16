@@ -127,9 +127,21 @@ def test_upsert_broll_entry_atomic(tmp_path: Path) -> None:
     assert not index_path.with_suffix(".json.tmp").exists()
 
 
+def test_cli_broll_prep_requires_ffprobe(tmp_path: Path) -> None:
+    def which(cmd: str) -> str | None:
+        return "/usr/bin/ffmpeg" if cmd == "ffmpeg" else None
+
+    with patch("reel_factory.cli.shutil.which", side_effect=which):
+        result = runner.invoke(
+            app,
+            ["broll-prep", "--broll-dir", str(tmp_path)],
+        )
+    assert result.exit_code == 1
+
+
 def test_cli_broll_prep_invokes_prepare(tmp_path: Path) -> None:
     with (
-        patch("reel_factory.cli.shutil.which", return_value="/usr/bin/ffmpeg"),
+        patch("reel_factory.cli.shutil.which", return_value="/usr/bin/tool"),
         patch("reel_factory.cli.prepare_broll_sheets") as prep_mock,
     ):
         result = runner.invoke(
