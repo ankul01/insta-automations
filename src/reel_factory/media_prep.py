@@ -14,7 +14,18 @@ from rich.console import Console
 
 from reel_factory.schema import SfxCue, SourceClipInfo
 
-PROXY_NORM_VERSION = "rf02-v2"
+PROXY_NORM_VERSION = "rf07-v1"
+
+INTERMEDIATE_X264_VENC = [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-crf",
+    "12",
+    "-pix_fmt",
+    "yuv420p",
+]
 HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
 _SFX_KIND_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 LIP_SYNC_MAX_DELTA_SEC = 0.04
@@ -279,10 +290,7 @@ def normalize_to_proxy(
 
     argv.extend(
         [
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
+            *INTERMEDIATE_X264_VENC,
             "-color_primaries",
             "bt709",
             "-color_trc",
@@ -356,10 +364,7 @@ def prep_speaker_av(
         "[v]",
         "-map",
         "[a]",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
+        *INTERMEDIATE_X264_VENC,
         "-movflags",
         "+write_colr",
         "-c:a",
@@ -549,10 +554,7 @@ def concat_av_segments(segment_paths: list[Path], output_path: Path) -> Path:
             "[vout]",
             "-map",
             "[aout]",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
+            *INTERMEDIATE_X264_VENC,
             "-movflags",
             "+write_colr",
             "-c:a",

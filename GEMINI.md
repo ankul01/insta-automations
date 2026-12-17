@@ -30,6 +30,8 @@ The default on-screen ending-card / outro CTA handle is **`@aarya.choudhary18`**
 
 Before any `uv run reel render`, always run `uv run reel validate` with explicit `--manifest` and `--analysis` paths (and `--broll-index Broll/index.json` when the reel uses B-roll). Omit `--broll-index` when the manifest has no B-roll segments.
 
+Multi-clip Raw folders populate `analysis.secondary_clips` for montage and `split_screen` segments. `info_card` `fullscreen_list` overlays use `rect: null` (scrim fills the canvas; QA checks title/bullet layers).
+
 ## Preview QA
 
 After preview render, inspect `work/<slug>/qa_ig_mask.jpg` and read `work/<slug>/qa_report.json` when RF-05 reports issues. Do not present the preview to the creator until QA passes or one silent fix-and-re-render attempt is complete.

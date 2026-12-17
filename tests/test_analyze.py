@@ -229,9 +229,9 @@ def test_fingerprint_ignores_sibling_txt(synthetic_av_clip: Path, tmp_path: Path
     raw_dir.mkdir()
     clip = raw_dir / "talk.mp4"
     clip.write_bytes(synthetic_av_clip.read_bytes())
-    fp1 = _input_fingerprint(clip)
+    fp1 = _input_fingerprint(raw_dir, clip)
     (raw_dir / "concept.txt").write_text("changed", encoding="utf-8")
-    fp2 = _input_fingerprint(clip)
+    fp2 = _input_fingerprint(raw_dir, clip)
     assert fp1 == fp2
 
 

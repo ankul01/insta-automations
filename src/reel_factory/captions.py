@@ -8,11 +8,28 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from reel_factory.cards import load_font
-from reel_factory.schema import AnalysisResult, ReelManifest, WordTiming
+from reel_factory.media_prep import INTERMEDIATE_X264_VENC
+from reel_factory.schema import AnalysisResult, NarrativeCaption, ReelManifest, WordTiming
 from reel_factory.validator import output_timeline
+
+
+def _narrative_to_word_timings(cap: NarrativeCaption) -> list[WordTiming]:
+    tokens = cap.text.split()
+    if not tokens:
+        return []
+    span = max(cap.end - cap.start, 0.001)
+    step = span / len(tokens)
+    return [
+        WordTiming(
+            word=tok,
+            start=cap.start + i * step,
+            end=cap.start + (i + 1) * step,
+        )
+        for i, tok in enumerate(tokens)
+    ]
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PHRASE_MIN_WORDS = 3
@@ -48,7 +65,24 @@ def _format_srt_time(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def export_srt(words: list[WordTiming], out_path: Path, max_words_per_line: int = 4) -> Path:
+def _narrative_as_word_timings(captions_list: list[NarrativeCaption]) -> list[WordTiming]:
+    return [
+        WordTiming(word=cap.text, start=cap.start, end=cap.end) for cap in captions_list
+    ]
+
+
+def export_srt(
+    words: list[WordTiming],
+    out_path: Path,
+    max_words_per_line: int = 4,
+    *,
+    manifest: ReelManifest | None = None,
+) -> Path:
+    if manifest is not None and manifest.narrative_captions:
+        words = sorted(
+            words + _narrative_as_word_timings(manifest.narrative_captions),
+            key=lambda w: w.start,
+        )
     lines: list[str] = []
     cue_idx = 1
     chunk: list[WordTiming] = []
@@ -111,8 +145,15 @@ def map_words_to_output_timeline(
     timeline = output_timeline(manifest.segments)
     mapped: list[WordTiming] = []
 
+    primary_path = analysis.primary_clip.source_path
+    primary_name = Path(primary_path).name
+
     for seg_idx, (seg, out_start, out_end) in enumerate(timeline):
         if seg.type == "speaker":
+            if seg.source_path:
+                src_name = Path(seg.source_path).name
+                if seg.source_path != primary_path and src_name != primary_name:
+                    continue
             audio_start = out_start
             if seg_idx > 0:
                 audio_start = out_start - seg.j_cut_lead_sec
@@ -187,7 +228,9 @@ def batch_phrase_chunks(words: list[WordTiming]) -> list[list[WordTiming]]:
 def flash_suppression_windows(manifest: ReelManifest) -> list[tuple[float, float]]:
     windows: list[tuple[float, float]] = []
     for overlay in manifest.overlays:
-        if overlay.type == "flash_card":
+        if overlay.type == "flash_card" or (
+            overlay.type == "info_card" and overlay.style == "fullscreen_list"
+        ):
             windows.append((overlay.start, overlay.end))
     return windows
 
@@ -267,6 +310,28 @@ def _wrap_phrase_lines(
     return lines or [[]]
 
 
+_GOLD_HIGHLIGHT = (255, 213, 79, 255)
+
+
+def _draw_stroked_shadowed_text(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    *,
+    font: ImageFont.ImageFont,
+    fill: tuple[int, int, int, int],
+    stroke_width: int = 3,
+) -> None:
+    draw.text(
+        xy,
+        text,
+        font=font,
+        fill=fill,
+        stroke_width=stroke_width,
+        stroke_fill=(0, 0, 0, 220),
+    )
+
+
 def _render_phrase_png(
     words: list[WordTiming],
     highlights: set[str],
@@ -274,7 +339,7 @@ def _render_phrase_png(
     *,
     scale: float = 1.0,
 ) -> Image.Image:
-    font_size = max(14, int(42 * scale))
+    font_size = max(18, int(52 * scale))
     font = load_font("sans_bold", font_size)
     em_font = load_font("serif_italic", font_size)
     pad = max(8, int(16 * scale))
@@ -284,14 +349,23 @@ def _render_phrase_png(
     line_h = font_size + max(4, int(6 * scale))
     height = max(line_h + pad * 2, pad * 2 + line_h * len(line_rows))
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow_layer)
     draw = ImageDraw.Draw(img)
     y = pad
     for row in line_rows:
-        x = pad
+        row_w = sum(int(f.getlength(word.word + " ")) for word, f in row)
+        x = max(pad, (width - row_w) // 2)
         for word, f in row:
-            draw.text((x, y), word.word + " ", fill=(248, 244, 236, 255), font=f)
-            x += int(f.getlength(word.word + " "))
+            token = word.word + " "
+            is_hi = word.word.strip(".,!?").lower() in highlights
+            fill = _GOLD_HIGHLIGHT if is_hi else (248, 244, 236, 255)
+            shadow_draw.text((x + 2, y + 3), token, font=f, fill=(0, 0, 0, 140))
+            _draw_stroked_shadowed_text(draw, (x, y), token, font=f, fill=fill)
+            x += int(f.getlength(token))
         y += line_h
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=2))
+    img = Image.alpha_composite(shadow_layer, img)
     bbox = img.getbbox() or (0, 0, width, line_h)
     return img.crop((0, 0, width, min(height, bbox[3] + pad)))
 
@@ -322,6 +396,38 @@ def _caption_layout_for_chunk(
     return CaptionPlacement(image=img, x=x, y=y)
 
 
+def narrative_caption_placements_at(
+    t: float,
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    *,
+    canvas_w: int,
+    canvas_h: int,
+) -> list[CaptionPlacement]:
+    if not manifest.narrative_captions:
+        return []
+    flash_windows = flash_suppression_windows(manifest)
+    placements: list[CaptionPlacement] = []
+    for cap in manifest.narrative_captions:
+        if not (cap.start <= t < cap.end):
+            continue
+        if not phrase_enabled_on_timeline(cap.start, cap.end, flash_windows=flash_windows):
+            continue
+        chunk = _narrative_to_word_timings(cap)
+        if not chunk:
+            continue
+        placements.append(
+            _caption_layout_for_chunk(
+                chunk,
+                manifest,
+                analysis,
+                canvas_w=canvas_w,
+                canvas_h=canvas_h,
+            )
+        )
+    return placements
+
+
 def active_caption_placements_at(
     t: float,
     manifest: ReelManifest,
@@ -350,6 +456,15 @@ def active_caption_placements_at(
                 canvas_h=canvas_h,
             )
         )
+    placements.extend(
+        narrative_caption_placements_at(
+            t,
+            manifest,
+            analysis,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+        )
+    )
     return placements
 
 
@@ -458,6 +573,34 @@ def render_kinetic_captions(
         )
         last_v = out_label
 
+    nar_idx = 0
+    for cap in manifest.narrative_captions:
+        if not phrase_enabled_on_timeline(
+            cap.start, cap.end, flash_windows=flash_windows
+        ):
+            continue
+        chunk = _narrative_to_word_timings(cap)
+        if not chunk:
+            continue
+        placement = _caption_layout_for_chunk(
+            chunk,
+            manifest,
+            analysis,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+        )
+        png_path = scratch / f"nar_{nar_idx}.png"
+        placement.image.save(png_path)
+        inputs.append(png_path)
+        in_idx = len(inputs) - 1
+        enable = f"between(t,{cap.start:.3f},{cap.end:.3f})"
+        out_label = f"[vcapn{nar_idx}]"
+        filters.append(
+            f"{last_v}[{in_idx}:v]overlay=x={placement.x}:y={placement.y}:enable='{enable}'{out_label}"
+        )
+        last_v = out_label
+        nar_idx += 1
+
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     if not filters:
@@ -475,10 +618,9 @@ def render_kinetic_captions(
             last_v,
             "-map",
             "0:a?",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
+            *INTERMEDIATE_X264_VENC,
+            "-movflags",
+            "+write_colr",
             "-c:a",
             "copy",
             str(out),

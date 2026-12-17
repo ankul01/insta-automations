@@ -55,6 +55,7 @@ class AnalysisResult(BaseModel):
     schema_version: SCHEMA_VERSION
     reel_id: str
     primary_clip: SourceClipInfo
+    secondary_clips: list[SourceClipInfo] = Field(default_factory=list)
     words: list[WordTiming] = Field(default_factory=list)
     face: FaceMetrics = Field(default_factory=FaceMetrics)
     pauses: list[PauseWindow] = Field(default_factory=list)
@@ -86,9 +87,14 @@ class BrollIndex(BaseModel):
 class TimelineSegment(BaseModel):
     model_config = _MODEL_CONFIG
 
-    type: Literal["speaker", "broll", "montage_broll"]
+    type: Literal["speaker", "broll", "montage_broll", "split_screen"]
     source_path: str | None = None
     broll_clip_id: str | None = None
+    secondary_source_path: str | None = None
+    secondary_start: float | None = None
+    secondary_end: float | None = None
+    split_ratio: float = Field(default=0.5, ge=0.3, le=0.7)
+    audio_mode: Literal["auto", "primary", "secondary", "mix", "none"] = "auto"
     start: float
     end: float
     j_cut_lead_sec: float = 0.0
@@ -106,6 +112,17 @@ class TimelineSegment(BaseModel):
                 raise ValueError("speaker segment must have pip_position 'none'")
             if self.broll_clip_id is not None:
                 raise ValueError("speaker segment must not set broll_clip_id")
+        elif self.type == "split_screen":
+            if not self.source_path or not self.secondary_source_path:
+                raise ValueError("split_screen segment requires source_path and secondary_source_path")
+            if self.secondary_start is None or self.secondary_end is None:
+                raise ValueError("split_screen segment requires secondary_start and secondary_end")
+            if self.secondary_end <= self.secondary_start:
+                raise ValueError("split_screen secondary_end must exceed secondary_start")
+            if self.pip_position != "none":
+                raise ValueError("split_screen segment must have pip_position 'none'")
+            if self.broll_clip_id is not None:
+                raise ValueError("split_screen segment must not set broll_clip_id")
         elif self.type in ("broll", "montage_broll") and not self.broll_clip_id:
             raise ValueError(f"{self.type} segment requires broll_clip_id")
         if self.end <= self.start:
@@ -157,6 +174,16 @@ class InfoCardOverlay(BaseModel):
     rect: OverlayRect | None = None
     title: str
     bullets: list[TimedBullet]
+    style: Literal["floating", "fullscreen_list"] = "floating"
+    cumulative_bullets: bool = True
+
+
+class NarrativeCaption(BaseModel):
+    model_config = _MODEL_CONFIG
+
+    text: str
+    start: float
+    end: float
 
 
 class CtaOverlay(BaseModel):
@@ -233,6 +260,7 @@ class ReelManifest(BaseModel):
     hook_badge_text: str
     segments: list[TimelineSegment]
     overlays: list[FlashCardOverlay | InfoCardOverlay | CtaOverlay] = Field(default_factory=list)
+    narrative_captions: list[NarrativeCaption] = Field(default_factory=list)
     caption_highlights: list[CaptionHighlight] = Field(default_factory=list)
     rewinds: list[RewindCue] = Field(default_factory=list)
     sfx_cues: list[SfxCue] = Field(default_factory=list)
