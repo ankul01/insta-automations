@@ -175,7 +175,7 @@ class InfoCardOverlay(BaseModel):
     title: str
     bullets: list[TimedBullet]
     style: Literal["floating", "fullscreen_list"] = "floating"
-    cumulative_bullets: bool = False
+    cumulative_bullets: bool = True
 
 
 class NarrativeCaption(BaseModel):

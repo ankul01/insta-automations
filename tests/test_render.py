@@ -370,7 +370,7 @@ def test_cli_render_invokes_engine() -> None:
 
 def test_cta_default_placement_inside_right_rail() -> None:
     cta = render_cta_png("@demo", "Follow")
-    assert cta.size == (820, 180)
+    assert cta.size == (820, 200)
     x = 60
     assert x >= 60
     assert x + cta.width <= 900

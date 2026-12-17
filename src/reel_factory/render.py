@@ -190,8 +190,8 @@ def build_split_screen_video_filter(
 ) -> str:
     divider = 4
     inner_h = canvas_h - divider
-    top_h = max(1, int(inner_h * split_ratio))
-    bot_h = max(1, inner_h - top_h)
+    top_h = max(2, (int(inner_h * split_ratio) // 2) * 2)
+    bot_h = inner_h - top_h
 
     def _pane_vf(pane_w: int, pane_h: int) -> str:
         if framing_mode == "framed_4x3_top_header":
@@ -209,8 +209,8 @@ def build_split_screen_video_filter(
     return (
         f"[0:v]{_pane_vf(canvas_w, top_h)},fps=30,format=yuv420p,setsar=1[top];"
         f"[1:v]{_pane_vf(canvas_w, bot_h)},fps=30,format=yuv420p,setsar=1[bot];"
-        f"color=c=0x111114:s={canvas_w}x{divider}:d=1[rule];"
-        f"[top][rule][bot]vstack=inputs=3[vout]"
+        f"color=c=0x111114:s={canvas_w}x{divider}:r=30[rule];"
+        f"[top][rule][bot]vstack=inputs=3:shortest=1[vout]"
     )
 
 
@@ -505,7 +505,9 @@ def _render_segment_mp4(
         )
         audio_path: Path | None = None
         mode = seg.audio_mode
-        if mode == "secondary" or (
+        if mode == "none":
+            audio_path = None
+        elif mode == "secondary" or (
             mode == "auto" and _has_audio_stream(secondary_trim)
         ):
             audio_path = secondary_trim
@@ -771,7 +773,7 @@ def _collect_timed_overlays(
         )
         header_path = scratch / "header.png"
         header.save(header_path)
-        header_y = int(300 * scale)
+        header_y = int(250 * scale)
         overlays.append(
             _TimedOverlay(
                 header_path,
@@ -825,12 +827,14 @@ def _collect_timed_overlays(
         elif overlay.type == "info_card":
             rect = overlay.rect
             if overlay.style == "fullscreen_list" and rect is None:
+                bullet_max_w = int(800 * scale)
                 layers = cards.render_info_card_layers(
                     overlay.title,
                     [b.text for b in overlay.bullets],
                     (canvas_w, canvas_h),
                     style="fullscreen_list",
                     cumulative=overlay.cumulative_bullets,
+                    bullet_max_width=bullet_max_w,
                 )
                 scrim_path = scratch / f"overlay_{i}_scrim.png"
                 layers.background.save(scrim_path)
@@ -848,25 +852,33 @@ def _collect_timed_overlays(
                     title_path = scratch / f"overlay_{i}_title.png"
                     layers.title_layer.save(title_path)
                     overlays.append(
-                        _TimedOverlay(title_path, overlay.start, overlay.end, 0, int(180 * scale))
+                        _TimedOverlay(
+                            title_path,
+                            overlay.start,
+                            overlay.end,
+                            0,
+                            int(280 * scale),
+                        )
                     )
-                row_step = max(24, int(72 * scale))
-                bullet_top = int(360 * scale)
+                bullet_y = int(440 * scale)
+                bullet_x = int(60 * scale)
                 for bi, bullet in enumerate(overlay.bullets):
                     if bi >= len(layers.bullets):
                         break
                     bullet_path = scratch / f"overlay_{i}_bullet_{bi}.png"
                     layers.bullets[bi].save(bullet_path)
-                    bullet_start = overlay.start if overlay.cumulative_bullets else bullet.start
+                    b_start = bullet.start
+                    b_end = overlay.end if overlay.cumulative_bullets else bullet.end
                     overlays.append(
                         _TimedOverlay(
                             bullet_path,
-                            bullet_start,
-                            bullet.end,
-                            int(60 * scale),
-                            bullet_top + bi * row_step,
+                            b_start,
+                            b_end,
+                            bullet_x,
+                            bullet_y,
                         )
                     )
+                    bullet_y += layers.bullets[bi].height + max(12, int(16 * scale))
                 continue
             if rect:
                 card_w = _scale_int(rect.x2 - rect.x1, scale)
@@ -898,12 +910,13 @@ def _collect_timed_overlays(
                     break
                 bullet_path = scratch / f"overlay_{i}_bullet_{bi}.png"
                 layers.bullets[bi].save(bullet_path)
-                b_start = overlay.start if overlay.cumulative_bullets else bullet.start
+                b_start = bullet.start
+                b_end = overlay.end if overlay.cumulative_bullets else bullet.end
                 overlays.append(
                     _TimedOverlay(
                         bullet_path,
                         b_start,
-                        bullet.end,
+                        b_end,
                         x + max(1, int(8 * inner_scale)),
                         y + bullet_top + bi * row_step,
                     )

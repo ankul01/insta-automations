@@ -15,6 +15,7 @@ from reel_factory.analyze import _input_fingerprint, analyze_reel
 from reel_factory.cards import InfoCardLayers, render_info_card_layers
 from reel_factory.qa import _caption_timestamp
 from reel_factory.render import (
+    _collect_timed_overlays,
     build_segment_video_filter,
     build_split_screen_video_filter,
     render_reel,
@@ -62,7 +63,7 @@ def _solid_video(path: Path, color: str, *, w: int = 540, h: int = 960, dur: flo
     return path
 
 
-def test_standard_safe_fills_portrait_canvas() -> None:
+def test_standard_safe_fills_portrait_canvas(tmp_path: Path) -> None:
     seg = TimelineSegment(
         type="speaker",
         source_path="p.mp4",
@@ -80,6 +81,48 @@ def test_standard_safe_fills_portrait_canvas() -> None:
     assert "force_original_aspect_ratio=increase,crop=1080:1920" in vf
     assert "decrease" not in vf
     assert "0x141418" not in vf
+
+    src = tmp_path / "portrait_green.mp4"
+    frame = tmp_path / "framed.png"
+    _run_ffmpeg(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x00FF00:s=1080x1920:d=0.5",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ]
+    )
+    _run_ffmpeg(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-y",
+            "-i",
+            str(src),
+            "-vf",
+            vf,
+            "-frames:v",
+            "1",
+            str(frame),
+        ]
+    )
+    img = Image.open(frame).convert("RGB")
+    w, h = img.size
+    pad_color = (0x14, 0x14, 0x18)
+    left_px = img.getpixel((10, h // 2))
+    right_px = img.getpixel((w - 10, h // 2))
+    assert left_px != pad_color
+    assert right_px != pad_color
+    assert left_px[1] > left_px[0]
+    assert right_px[1] > right_px[0]
 
 
 def test_intermediate_crf_12_not_23() -> None:
@@ -448,7 +491,7 @@ def test_floating_info_card_does_not_suppress_captions() -> None:
     assert not windows
 
 
-def test_cumulative_info_card_bullets() -> None:
+def test_cumulative_info_card_bullets(tmp_path: Path) -> None:
     layers = render_info_card_layers(
         "Title",
         ["one", "two"],
@@ -457,6 +500,58 @@ def test_cumulative_info_card_bullets() -> None:
     )
     assert isinstance(layers, InfoCardLayers)
     assert len(layers.bullets) == 2
+
+    manifest = ReelManifest.model_validate(
+        {
+            "schema_version": "3.0",
+            "reel_id": "cumul",
+            "framing_mode": "full_bleed_chin_safe",
+            "top_header_text": "T",
+            "hook_badge_text": "Hook",
+            "segments": [
+                {
+                    "type": "speaker",
+                    "source_path": "p.mp4",
+                    "start": 0.0,
+                    "end": 3.0,
+                    "is_final_outro": True,
+                }
+            ],
+            "overlays": [
+                {
+                    "type": "info_card",
+                    "style": "floating",
+                    "start": 0.0,
+                    "end": 3.0,
+                    "title": "Tips",
+                    "cumulative_bullets": True,
+                    "bullets": [
+                        {"text": "one", "start": 0.5, "end": 1.0},
+                        {"text": "two", "start": 1.5, "end": 2.0},
+                    ],
+                }
+            ],
+            "cta": {
+                "handle": "@aarya.choudhary18",
+                "tagline": "Follow",
+                "visible_start_sec": 2.5,
+            },
+        }
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    timed = _collect_timed_overlays(
+        manifest, scratch, canvas_w=1080, canvas_h=1920
+    )
+    bullets = sorted(
+        (o for o in timed if o.path.name.endswith("_bullet_0.png") or o.path.name.endswith("_bullet_1.png")),
+        key=lambda o: o.path.name,
+    )
+    assert len(bullets) == 2
+    assert bullets[0].end == 3.0
+    assert bullets[0].start == 0.5
+    mid_t = 1.6
+    assert bullets[0].start <= mid_t < bullets[0].end
 
 
 def test_fullscreen_list_title_layer_qa_png() -> None:
@@ -616,14 +711,8 @@ def test_fullscreen_list_qa_passes(render_media_tree: dict) -> None:
         media_root=tree["media_root"],
     )
     assert outs.preview_mp4 is not None
-    assert outs.qa_violations is not None
-    fs_codes = {
-        v.code
-        for v in outs.qa_violations
-        if v.code.startswith("QA_IG") or v.code == "QA_CHIN"
-    }
-    assert "ERR_SAFE_ZONE" not in {i.code for i in validate_manifest(manifest, analysis, None)}
-    assert fs_codes.issubset({"QA_IG_TOP"}) or not fs_codes
+    assert outs.qa_passed is True
+    assert outs.qa_violations == []
 
 
 def test_narrative_overlap_emits_error() -> None:

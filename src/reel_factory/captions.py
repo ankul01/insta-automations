@@ -13,6 +13,22 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from reel_factory.cards import load_font
 from reel_factory.media_prep import INTERMEDIATE_X264_VENC
 from reel_factory.schema import AnalysisResult, NarrativeCaption, ReelManifest, WordTiming
+
+
+def _narrative_to_word_timings(cap: NarrativeCaption) -> list[WordTiming]:
+    tokens = cap.text.split()
+    if not tokens:
+        return []
+    span = max(cap.end - cap.start, 0.001)
+    step = span / len(tokens)
+    return [
+        WordTiming(
+            word=tok,
+            start=cap.start + i * step,
+            end=cap.start + (i + 1) * step,
+        )
+        for i, tok in enumerate(tokens)
+    ]
 from reel_factory.validator import output_timeline
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -306,9 +322,6 @@ def _draw_stroked_shadowed_text(
     fill: tuple[int, int, int, int],
     stroke_width: int = 3,
 ) -> None:
-    shadow = Image.new("RGBA", (1, 1))
-    shadow_draw = ImageDraw.Draw(shadow)
-    shadow_draw.text(xy, text, font=font, fill=fill)
     draw.text(
         xy,
         text,
@@ -341,7 +354,8 @@ def _render_phrase_png(
     draw = ImageDraw.Draw(img)
     y = pad
     for row in line_rows:
-        x = pad
+        row_w = sum(int(f.getlength(word.word + " ")) for word, f in row)
+        x = max(pad, (width - row_w) // 2)
         for word, f in row:
             token = word.word + " "
             is_hi = word.word.strip(".,!?").lower() in highlights
@@ -393,20 +407,24 @@ def narrative_caption_placements_at(
     if not manifest.narrative_captions:
         return []
     flash_windows = flash_suppression_windows(manifest)
-    scale = canvas_w / 1080.0
-    y1, y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
-    overlay_w = int((_CAP_X_MAX - _CAP_X_MIN) * scale)
-    cap_x_min = int(_CAP_X_MIN * scale)
     placements: list[CaptionPlacement] = []
     for cap in manifest.narrative_captions:
         if not (cap.start <= t < cap.end):
             continue
         if not phrase_enabled_on_timeline(cap.start, cap.end, flash_windows=flash_windows):
             continue
-        pseudo = [WordTiming(word=cap.text, start=cap.start, end=cap.end)]
-        img = _render_phrase_png(pseudo, set(), overlay_w, scale=scale)
-        y = min(y1, max(int(250 * scale), y2 - img.height))
-        placements.append(CaptionPlacement(image=img, x=cap_x_min, y=y))
+        chunk = _narrative_to_word_timings(cap)
+        if not chunk:
+            continue
+        placements.append(
+            _caption_layout_for_chunk(
+                chunk,
+                manifest,
+                analysis,
+                canvas_w=canvas_w,
+                canvas_h=canvas_h,
+            )
+        )
     return placements
 
 
@@ -561,9 +579,11 @@ def render_kinetic_captions(
             cap.start, cap.end, flash_windows=flash_windows
         ):
             continue
-        pseudo = [WordTiming(word=cap.text, start=cap.start, end=cap.end)]
+        chunk = _narrative_to_word_timings(cap)
+        if not chunk:
+            continue
         placement = _caption_layout_for_chunk(
-            pseudo,
+            chunk,
             manifest,
             analysis,
             canvas_w=canvas_w,
