@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from reel_factory.cards import load_font
 from reel_factory.media_prep import INTERMEDIATE_X264_VENC
 from reel_factory.schema import AnalysisResult, NarrativeCaption, ReelManifest, WordTiming
+from reel_factory.validator import output_timeline
 
 
 def _narrative_to_word_timings(cap: NarrativeCaption) -> list[WordTiming]:
@@ -29,7 +30,6 @@ def _narrative_to_word_timings(cap: NarrativeCaption) -> list[WordTiming]:
         )
         for i, tok in enumerate(tokens)
     ]
-from reel_factory.validator import output_timeline
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PHRASE_MIN_WORDS = 3
