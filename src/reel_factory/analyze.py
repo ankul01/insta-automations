@@ -385,26 +385,52 @@ class MediaPipeChinDetector:
         return samples
 
 
-def _select_primary_clip(raw_dir: Path) -> Path:
+def _video_files_in_raw(raw_dir: Path) -> list[Path]:
     if not raw_dir.is_dir():
         raise FileNotFoundError(f"raw_dir not found: {raw_dir}")
-    candidates: list[Path] = []
-    for child in raw_dir.iterdir():
-        if child.is_file() and child.suffix.lower() in VIDEO_EXTENSIONS:
-            candidates.append(child)
+    candidates = [
+        child
+        for child in raw_dir.iterdir()
+        if child.is_file() and child.suffix.lower() in VIDEO_EXTENSIONS
+    ]
     if not candidates:
         raise FileNotFoundError(f"no video files in {raw_dir}")
+    return candidates
 
+
+def _select_primary_clip(raw_dir: Path) -> Path:
+    candidates = _video_files_in_raw(raw_dir)
     return min(candidates, key=lambda p: (-probe_media(p).duration, p.name))
 
 
-def _input_fingerprint(primary: Path) -> str:
-    with primary.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256")
+def _input_fingerprint(raw_dir: Path, primary: Path) -> str:
     hasher = hashlib.sha256()
-    hasher.update(digest.digest())
-    hasher.update(b"rf03-v1")
+    for path in sorted(_video_files_in_raw(raw_dir), key=lambda p: p.name):
+        with path.open("rb") as handle:
+            hasher.update(hashlib.file_digest(handle, "sha256").digest())
+    hasher.update(b"rf07-v1")
+    hasher.update(str(primary).encode())
     return hasher.hexdigest()
+
+
+def _secondary_clips_for_raw(raw_dir: Path, primary: Path) -> list[SourceClipInfo]:
+    secondaries: list[SourceClipInfo] = []
+    for path in sorted(_video_files_in_raw(raw_dir), key=lambda p: p.name):
+        if path.resolve() == primary.resolve():
+            continue
+        info = probe_media(path)
+        secondaries.append(
+            SourceClipInfo(
+                source_path=str(path),
+                duration=info.duration,
+                width=info.width,
+                height=info.height,
+                fps=info.fps,
+                color_transfer=info.color_transfer,
+                is_hdr=info.is_hdr,
+            )
+        )
+    return secondaries
 
 
 def _resolve_output_dir(work_dir: Path, reel_id: str) -> Path:
@@ -442,7 +468,8 @@ def analyze_reel(
     raw = Path(raw_dir)
     out_dir = _resolve_output_dir(Path(work_dir), reel_id)
     primary = _select_primary_clip(raw)
-    fingerprint = _input_fingerprint(primary)
+    fingerprint = _input_fingerprint(raw, primary)
+    secondary_clips = _secondary_clips_for_raw(raw, primary)
     analysis_path = out_dir / "analysis.json"
 
     if not force:
@@ -474,6 +501,7 @@ def analyze_reel(
             color_transfer=clip_info.color_transfer,
             is_hdr=clip_info.is_hdr,
         ),
+        secondary_clips=secondary_clips,
         words=words,
         pauses=pauses,
         face=face,

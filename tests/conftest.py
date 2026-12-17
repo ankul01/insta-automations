@@ -184,6 +184,25 @@ def narration_wav(tmp_media_dir: Path) -> Path:
 
 
 @pytest.fixture
+def render_media_tree(
+    tmp_path: Path, synthetic_av_clip: Path, sfx_wav_dir: Path
+) -> dict[str, Path]:
+    primary = tmp_path / "primary.mp4"
+    broll = tmp_path / "broll.mp4"
+    primary.write_bytes(synthetic_av_clip.read_bytes())
+    broll.write_bytes(synthetic_av_clip.read_bytes())
+    assets_sfx = Path(__file__).resolve().parent.parent / "assets" / "sfx"
+    return {
+        "media_root": tmp_path,
+        "primary": primary,
+        "broll": broll,
+        "sfx_dir": assets_sfx,
+        "work_dir": tmp_path / "work",
+        "export_dir": tmp_path / "Export",
+    }
+
+
+@pytest.fixture
 def sfx_wav_dir(tmp_media_dir: Path) -> Path:
     sfx_dir = tmp_media_dir / "sfx"
     sfx_dir.mkdir()

@@ -185,6 +185,17 @@ def _flash_card_at_time(t: float, manifest: ReelManifest) -> bool:
     return False
 
 
+def _fullscreen_list_at_time(t: float, manifest: ReelManifest) -> bool:
+    for overlay in manifest.overlays:
+        if (
+            overlay.type == "info_card"
+            and overlay.style == "fullscreen_list"
+            and overlay.start <= t < overlay.end
+        ):
+            return True
+    return False
+
+
 def _speaker_at_time(t: float, manifest: ReelManifest) -> bool:
     for seg, out_start, out_end in _output_timeline(manifest.segments):
         if seg.type == "speaker" and out_start <= t < out_end:
@@ -211,6 +222,9 @@ def _caption_timestamp(manifest: ReelManifest, analysis: AnalysisResult) -> floa
                 return out_t
     if fallback is not None:
         return fallback
+    if manifest.narrative_captions:
+        cap = manifest.narrative_captions[0]
+        return (cap.start + cap.end) / 2.0
     return min(2.0, duration * 0.25) if duration > 0 else 0.0
 
 
@@ -513,6 +527,8 @@ def _check_collisions(
     for idx, overlay in enumerate(manifest.overlays):
         rect = overlay.rect
         if rect is None:
+            if overlay.type == "info_card" and overlay.style == "fullscreen_list":
+                continue
             continue
         for code, msg in _rect_violates_ig_zones(rect):
             violations.append(
@@ -575,6 +591,7 @@ def _check_collisions(
                 and chin_mask_full is not None
                 and _speaker_at_time(label_t, manifest)
                 and not _flash_card_at_time(label_t, manifest)
+                and not _fullscreen_list_at_time(label_t, manifest)
             ):
                 chin_for_label = chin_mask_full
             violations.extend(

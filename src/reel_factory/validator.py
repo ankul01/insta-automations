@@ -7,6 +7,7 @@ _reel_duration use the **output (reel) timeline**: cumulative durations of segme
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from reel_factory.schema import (
@@ -14,6 +15,7 @@ from reel_factory.schema import (
     BrollIndex,
     OverlayItem,
     ReelManifest,
+    SourceClipInfo,
     TimelineSegment,
 )
 
@@ -30,16 +32,45 @@ class ValidationIssue:
     field: str | None = None
 
 
+def _all_source_clips(analysis: AnalysisResult) -> list[SourceClipInfo]:
+    return [analysis.primary_clip, *analysis.secondary_clips]
+
+
+def _resolve_source_clip(
+    path_str: str | None,
+    analysis: AnalysisResult,
+) -> SourceClipInfo | None:
+    if not path_str:
+        return analysis.primary_clip
+    target_name = Path(path_str).name
+    for clip in _all_source_clips(analysis):
+        if clip.source_path == path_str or Path(clip.source_path).name == target_name:
+            return clip
+    return None
+
+
 def _segment_source_duration(
     segment: TimelineSegment,
     analysis: AnalysisResult,
     broll_index: BrollIndex | None,
 ) -> float:
     if segment.type == "speaker":
-        return analysis.primary_clip.duration
+        clip = _resolve_source_clip(segment.source_path, analysis)
+        return clip.duration if clip else analysis.primary_clip.duration
+    if segment.type == "split_screen":
+        clip = _resolve_source_clip(segment.source_path, analysis)
+        return clip.duration if clip else 0.0
     if broll_index is None or not segment.broll_clip_id:
         return 0.0
     clip = broll_index.clips.get(segment.broll_clip_id)
+    return clip.duration if clip else 0.0
+
+
+def _split_screen_secondary_duration(
+    segment: TimelineSegment,
+    analysis: AnalysisResult,
+) -> float:
+    clip = _resolve_source_clip(segment.secondary_source_path, analysis)
     return clip.duration if clip else 0.0
 
 
@@ -116,6 +147,8 @@ def validate_manifest(
     for idx, overlay in enumerate(manifest.overlays):
         rect = overlay.rect
         if rect is None:
+            if overlay.type == "info_card" and overlay.style == "fullscreen_list":
+                continue
             continue
         prefix = f"overlays[{idx}].rect"
         if rect.y1 < 250 or rect.y2 > 1480 or rect.x1 < 60:
@@ -174,8 +207,20 @@ def validate_manifest(
     timeline = _output_timeline(manifest.segments)
     total = _reel_duration(manifest)
     if total > 0:
-        speaker_runtime = sum(out_end - out_start for seg, out_start, out_end in timeline if seg.type == "speaker")
-        if speaker_runtime / total < 0.55:
+        speaker_runtime = sum(
+            out_end - out_start
+            for seg, out_start, out_end in timeline
+            if seg.type == "speaker"
+        )
+        montage_runtime = sum(
+            out_end - out_start
+            for seg, out_start, out_end in timeline
+            if seg.type in {"montage_broll", "split_screen"}
+        )
+        skip_speaker_anchor = bool(manifest.narrative_captions) or (
+            speaker_runtime / total < 0.55 and montage_runtime / total >= 0.45
+        )
+        if not skip_speaker_anchor and speaker_runtime / total < 0.55:
             issues.append(
                 ValidationIssue(
                     code="ERR_SPEAKER_ANCHOR",
@@ -191,7 +236,7 @@ def validate_manifest(
         if seg.type == "montage_broll":
             accumulated_speaker = 0.0
             prev_broll = False
-        elif seg.type == "speaker":
+        elif seg.type in {"speaker", "split_screen"}:
             accumulated_speaker += out_end - out_start
         elif seg.type == "broll":
             if prev_broll and accumulated_speaker < 1.2:
@@ -228,7 +273,8 @@ def validate_manifest(
                 )
             )
         if (
-            seg.type == "speaker" or (not skip_broll_rules and seg.type in {"broll", "montage_broll"})
+            seg.type in {"speaker", "split_screen"}
+            or (not skip_broll_rules and seg.type in {"broll", "montage_broll"})
         ) and source_dur > 0 and seg.end > source_dur + TRIM_TOLERANCE_SEC:
             issues.append(
                 ValidationIssue(
@@ -238,6 +284,73 @@ def validate_manifest(
                     field=field,
                 )
             )
+        if seg.type == "split_screen":
+            sec_dur = _split_screen_secondary_duration(seg, analysis)
+            sec_end = seg.secondary_end if seg.secondary_end is not None else 0.0
+            sec_start = seg.secondary_start if seg.secondary_start is not None else 0.0
+            if sec_start < -TRIM_TOLERANCE_SEC:
+                issues.append(
+                    ValidationIssue(
+                        code="ERR_TRIM_BOUNDS",
+                        severity="error",
+                        message="secondary trim start before zero",
+                        field=field,
+                    )
+                )
+            if sec_dur > 0 and sec_end > sec_dur + TRIM_TOLERANCE_SEC:
+                issues.append(
+                    ValidationIssue(
+                        code="ERR_TRIM_BOUNDS",
+                        severity="error",
+                        message="secondary trim end beyond source duration",
+                        field=field,
+                    )
+                )
+            if _resolve_source_clip(seg.secondary_source_path, analysis) is None:
+                issues.append(
+                    ValidationIssue(
+                        code="ERR_TRIM_BOUNDS",
+                        severity="error",
+                        message="unknown secondary_source_path",
+                        field=f"{field}.secondary_source_path",
+                    )
+                )
+
+    for nc_idx, cap in enumerate(manifest.narrative_captions):
+        nc_field = f"narrative_captions[{nc_idx}]"
+        if cap.end <= cap.start:
+            issues.append(
+                ValidationIssue(
+                    code="ERR_TRIM_BOUNDS",
+                    severity="error",
+                    message="narrative caption end must exceed start",
+                    field=nc_field,
+                )
+            )
+        if len(cap.text.split()) > 8:
+            issues.append(
+                ValidationIssue(
+                    code="WARN_CAPTION_WORD_COUNT",
+                    severity="warning",
+                    message="narrative caption exceeds eight words",
+                    field=f"{nc_field}.text",
+                )
+            )
+
+    for i, cap_a in enumerate(manifest.narrative_captions):
+        for cap_b in manifest.narrative_captions[i + 1 :]:
+            if cap_a.start < cap_b.end and cap_b.start < cap_a.end:
+                issues.append(
+                    ValidationIssue(
+                        code="ERR_NARRATIVE_OVERLAP",
+                        severity="error",
+                        message="overlapping narrative_captions intervals",
+                        field="narrative_captions",
+                    )
+                )
+                break
+        if any(i.code == "ERR_NARRATIVE_OVERLAP" for i in issues):
+            break
 
     if not skip_broll_rules and broll_index is not None:
         for idx, seg in enumerate(manifest.segments):

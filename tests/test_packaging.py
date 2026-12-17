@@ -105,6 +105,11 @@ def test_skill_has_full_flag_command_blocks() -> None:
 def test_skill_content_requirements() -> None:
     text = _read(REPO_ROOT / ".agents/skills/make-reel/SKILL.md")
     assert "@aarya.choudhary18" in text
+    assert "split_screen" in text
+    assert "narrative_captions" in text
+    assert "fullscreen_list" in text
+    assert "Raw/<reel-folder>/" in text
+    assert "18–28s" in text
     assert "<raw-dir>/concept.txt" in text
     assert "Raw/concept.txt" in text
     assert "omit `--broll-index`" in text or "omit --broll-index" in text
@@ -127,6 +132,17 @@ def test_style_guide_exists() -> None:
     assert path.is_file() and path.stat().st_size > 0
     text = _read(path)
     for token in ("#111114", "#F5F0E6", "#B8292F", "@aarya.choudhary18"):
+        assert token in text
+    for token in (
+        "Talking-Head",
+        "Action Montage",
+        "Raw/<reel-folder>/",
+        "split_screen",
+        "narrative_captions",
+        "fullscreen_list",
+        "rect: null",
+        "18–28s",
+    ):
         assert token in text
 
 

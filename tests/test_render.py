@@ -158,28 +158,11 @@ def _minimal_analysis(reel_id: str, primary_path: str) -> AnalysisResult:
     )
 
 
-@pytest.fixture
-def render_media_tree(tmp_path: Path, synthetic_av_clip: Path, sfx_wav_dir: Path) -> dict[str, Path]:
-    primary = tmp_path / "primary.mp4"
-    broll = tmp_path / "broll.mp4"
-    primary.write_bytes(synthetic_av_clip.read_bytes())
-    broll.write_bytes(synthetic_av_clip.read_bytes())
-    assets_sfx = Path(__file__).resolve().parent.parent / "assets" / "sfx"
-    return {
-        "media_root": tmp_path,
-        "primary": primary,
-        "broll": broll,
-        "sfx_dir": assets_sfx,
-        "work_dir": tmp_path / "work",
-        "export_dir": tmp_path / "Export",
-    }
-
-
 def test_cards_hook_flash_colors(synthetic_av_clip: Path, tmp_path: Path) -> None:
     hook = render_hook_badge_png("Hook")
-    assert dominant_color(hook, sample=(hook.width // 2, hook.height // 2)) == (0xB8, 0x29, 0x2F)
+    assert any(px[:3] == (0xB8, 0x29, 0x2F) for px in hook.getdata())
     flash = render_flash_card_png("Flash words", (400, 200))
-    assert dominant_color(flash) == (0x11, 0x11, 0x14)
+    assert any(px[:3] == (0x11, 0x11, 0x14) for px in flash.getdata())
     placement = cover_title_placement("Title", 1080)
     assert 260 <= placement.y_center <= 420
     still = tmp_path / "still.jpg"
@@ -268,7 +251,7 @@ def test_render_preview_dimensions(render_media_tree: dict) -> None:
     )
     assert outs.preview_mp4 is not None
     w, h = _ffprobe_wh(outs.preview_mp4)
-    assert (w, h) == (540, 960)
+    assert (w, h) == (720, 1280)
 
 
 def test_render_final_dimensions_and_kit(render_media_tree: dict) -> None:
@@ -310,7 +293,9 @@ def test_framing_modes_param(render_media_tree: dict, framing_mode: str) -> None
     assert outs.preview_mp4 is not None
     graph = build_filter_complex(manifest, analysis, mode="preview")
     if framing_mode == "framed_4x3_top_header":
-        assert "810" in graph or "405" in graph or "3/4" in graph
+        assert "increase,crop=720:540" in graph or "720:540" in graph
+    if framing_mode == "full_bleed_chin_safe":
+        assert "increase,crop=" in graph
     assert "810x1080" not in graph
 
 

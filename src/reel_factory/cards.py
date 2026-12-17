@@ -106,40 +106,84 @@ def render_top_header_png(text: str, width: int, *, band_height: int = 100) -> I
 
 
 def render_hook_badge_png(text: str) -> Image.Image:
-    font = load_font("sans_bold", 36)
-    pad_x, pad_y = 28, 14
+    max_w = 820
+    font_size = 36
+    font = load_font("sans_bold", font_size)
     dummy = Image.new("RGBA", (1, 1))
     draw = ImageDraw.Draw(dummy)
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    w, h = tw + pad_x * 2, th + pad_y * 2
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    words = text.split()
+    lines: list[str] = []
+    current: list[str] = []
+    for word in words:
+        trial = " ".join(current + [word])
+        if draw.textbbox((0, 0), trial, font=font)[2] > max_w - 56 and current:
+            lines.append(" ".join(current))
+            current = [word]
+        else:
+            current.append(word)
+    if current:
+        lines.append(" ".join(current))
+    lines = lines[:2]
+    pad_x, pad_y = 32, 18
+    line_h = font_size + 6
+    tw = max(draw.textbbox((0, 0), line, font=font)[2] for line in lines) if lines else 0
+    tw = min(tw, max_w - pad_x * 2)
+    h = pad_y * 2 + line_h * len(lines)
+    w = min(max_w, tw + pad_x * 2)
+    img = Image.new("RGBA", (w, h + 6), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (w, h + 6), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
     draw = ImageDraw.Draw(img)
     radius = h // 2
+    sdraw.rounded_rectangle((3, 4, w + 3, h + 4), radius=radius, fill=(0, 0, 0, 120))
     draw.rounded_rectangle((0, 0, w, h), radius=radius, fill=_HOOK_RED)
-    draw.text((pad_x, pad_y), text, fill=_WHITE, font=font)
-    return img
+    y = pad_y
+    for line in lines:
+        bbox = draw.textbbox((0, 0), line, font=font)
+        tw_line = bbox[2] - bbox[0]
+        x = (w - tw_line) // 2
+        draw.text((x, y), line, fill=_WHITE, font=font)
+        y += line_h
+    return Image.alpha_composite(shadow, img)
+
+
+def _parse_emphasis_flash(text: str) -> tuple[str, set[str]]:
+    emphasis: set[str] = set()
+    cleaned_parts: list[str] = []
+    parts = text.split("*")
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1 and part.strip():
+            emphasis.add(part.strip().lower())
+            cleaned_parts.append(part)
+        else:
+            cleaned_parts.append(part)
+    return "".join(cleaned_parts), emphasis
 
 
 def render_flash_card_png(text: str, size: tuple[int, int]) -> Image.Image:
     w, h = size
+    plain, emphasis_words = _parse_emphasis_flash(text)
     img = Image.new("RGBA", (w, h), _FLASH_BG)
-    font = load_font("sans_bold", max(32, w // 22))
     draw = ImageDraw.Draw(img)
-    layout = measure_mixed_emphasis(
-        text,
-        set(),
-        width=int(w * 0.85),
-        font_regular=font,
-        font_emphasis=font,
-    )
-    y = (h - layout.height) // 2
-    for line in layout.lines:
-        bbox = draw.textbbox((0, 0), line, font=font)
-        tw = bbox[2] - bbox[0]
-        x = (w - tw) // 2
-        draw.text((x, y), line, fill=_WHITE, font=font)
-        y += font.getbbox("Ay")[3] - font.getbbox("Ay")[1] + 8
+    for edge in range(8):
+        shade = 30 + edge * 8
+        draw.rectangle(
+            [(edge, edge), (w - edge, h - edge)],
+            outline=(shade, shade, shade + 4, 80),
+        )
+    font = load_font("sans_bold", max(32, w // 22))
+    em_font = load_font("serif_italic", max(32, w // 22))
+    words = plain.split()
+    y = h // 2 - 40
+    x_pad = int(w * 0.08)
+    for word in words:
+        key = word.strip(".,!?").lower()
+        f = em_font if key in emphasis_words else font
+        draw.text((x_pad, y), word + " ", fill=_WHITE, font=f)
+        x_pad += int(f.getlength(word + " "))
+        if x_pad > w * 0.85:
+            x_pad = int(w * 0.08)
+            y += int(f.getbbox("Ay")[3]) + 8
     return img
 
 
@@ -147,13 +191,18 @@ def render_flash_card_png(text: str, size: tuple[int, int]) -> Image.Image:
 class InfoCardLayers:
     background: Image.Image
     bullets: list[Image.Image]
+    title_layer: Image.Image | None = None
 
 
 def render_info_card_layers(
     title: str,
     bullets: list[str],
     size: tuple[int, int],
+    *,
+    style: Literal["floating", "fullscreen_list"] = "floating",
+    cumulative: bool = False,
 ) -> InfoCardLayers:
+    _ = cumulative
     w, h = size
     ref_w = 640
     scale = w / ref_w if ref_w else 1.0
@@ -161,9 +210,16 @@ def render_info_card_layers(
     title_font = load_font("sans_bold", max(14, int(28 * scale)))
     bullet_font = load_font("sans_bold", max(12, int(24 * scale)))
     row_h = max(32, int(64 * scale))
-    bg = Image.new("RGBA", (w, h), _INFO_CREAM)
-    draw = ImageDraw.Draw(bg)
-    draw.text((pad, pad), title, fill=(40, 36, 32, 255), font=title_font)
+    if style == "fullscreen_list":
+        bg = Image.new("RGBA", (w, h), (17, 17, 20, 210))
+        title_layer = Image.new("RGBA", (w, int(120 * scale)), (0, 0, 0, 0))
+        td = ImageDraw.Draw(title_layer)
+        td.text((int(60 * scale), int(24 * scale)), title, fill=_WHITE, font=title_font)
+    else:
+        bg = Image.new("RGBA", (w, h), _INFO_CREAM)
+        draw = ImageDraw.Draw(bg)
+        draw.text((pad, pad), title, fill=(40, 36, 32, 255), font=title_font)
+        title_layer = None
     bullet_imgs: list[Image.Image] = []
     bullet_top = pad + int(56 * scale)
     for bullet in bullets:
@@ -172,7 +228,7 @@ def render_info_card_layers(
         bd.text((int(8 * scale), int(8 * scale)), f"• {bullet}", fill=(50, 45, 40, 255), font=bullet_font)
         bullet_imgs.append(layer)
     _ = bullet_top
-    return InfoCardLayers(background=bg, bullets=bullet_imgs)
+    return InfoCardLayers(background=bg, bullets=bullet_imgs, title_layer=title_layer)
 
 
 def render_cta_png(handle: str, tagline: str) -> Image.Image:
@@ -181,7 +237,14 @@ def render_cta_png(handle: str, tagline: str) -> Image.Image:
     draw = ImageDraw.Draw(img)
     handle_font = load_font("sans_bold", 40)
     tag_font = load_font("sans_bold", 28)
-    draw.rounded_rectangle((0, 0, w, h), radius=24, fill=(20, 20, 24, 210))
+    draw.rounded_rectangle((0, 0, w, h), radius=28, fill=(32, 32, 38, 185))
+    draw.rounded_rectangle((4, 4, w - 4, h - 4), radius=24, outline=(255, 255, 255, 40), width=2)
+    pill_w, pill_h = 120, 36
+    draw.rounded_rectangle(
+        (w - pill_w - 24, 28, w - 24, 28 + pill_h),
+        radius=pill_h // 2,
+        fill=(184, 41, 47, 255),
+    )
     draw.text((32, 28), handle, fill=_WHITE, font=handle_font)
     draw.text((32, 88), tagline, fill=(230, 226, 220, 255), font=tag_font)
     return img

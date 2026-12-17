@@ -63,6 +63,8 @@ uv run reel render --mode final \
 
 Prefer `Raw/<reel-folder>/` (one subfolder per reel). Set `<raw-dir>` to that folder (e.g. `Raw/my-bedtime-reel`).
 
+For **Talking-Head** reels, one primary angle is enough. For **Action Montage** or `split_screen` beats, place **multiple clips** in the same `Raw/<reel-folder>/`; `analyze` sets `primary_clip` to the longest file and `secondary_clips` to the rest (sorted by filename).
+
 If multiple videos sit **directly** in `Raw/` (not in subfolders), confirm with the creator which clip to use—`analyze` picks the **longest** file and may target the wrong reel.
 
 Read **`<raw-dir>/concept.txt`**, falling back to **`Raw/concept.txt`** if missing. If no concept is available, ask exactly one question: *"What is this reel about, and what vibe do you want?"*
@@ -80,6 +82,8 @@ For each new `work/_broll_sheets/*.jpg`, tag visually and **update `Broll/index.
 ### 4. Author manifest
 
 Read `Style/style-guide.md` (including **`@aarya.choudhary18`** on the ending card), `examples/reel2_golden_manifest.json`, `work/<slug>/analysis.json`, and `Broll/index.json` when used. Write `work/<slug>/reel_manifest.json`.
+
+RF-07 layout: use `split_screen` for dual angles; `narrative_captions` when there is little or no speech; `info_card` with `style: "fullscreen_list"` and **`rect: null`** for full-canvas lists (floating cards keep explicit rects). Montage pacing target **18–28s** when narration is sparse.
 
 ### 5. Validate
 
