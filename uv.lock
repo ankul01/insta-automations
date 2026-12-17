@@ -828,7 +828,7 @@ requires-dist = [
     { name = "soundfile", specifier = ">=0.12" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["mac", "media"]
+provides-extras = ["mac", "media", "captions"]
 
 [package.metadata.requires-dev]
 dev = [

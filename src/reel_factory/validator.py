@@ -323,4 +323,29 @@ def validate_manifest(
                 )
             )
 
+    for idx, seg in enumerate(manifest.segments):
+        if seg.speaker_sync_start is not None and seg.speaker_sync_start > analysis.primary_clip.duration + TRIM_TOLERANCE_SEC:
+            issues.append(
+                ValidationIssue(
+                    code="WARN_SPEAKER_SYNC",
+                    severity="warning",
+                    message="speaker_sync_start exceeds primary clip duration",
+                    field=f"segments[{idx}].speaker_sync_start",
+                )
+            )
+
     return _sort_issues(issues)
+
+
+output_timeline = _output_timeline
+reel_duration = _reel_duration
+resolve_cta_start = _resolve_cta_start
+output_to_source_in_speaker_segment = _output_to_source_in_speaker_segment
+
+
+def source_to_output_in_speaker_segment(
+    seg: TimelineSegment,
+    out_start: float,
+    source_time: float,
+) -> float:
+    return out_start + (source_time - seg.start)

@@ -17,6 +17,7 @@ from rich.table import Table
 from reel_factory.analyze import analyze_reel
 from reel_factory.broll_prep import prepare_broll_sheets
 from reel_factory.media_prep import MediaPrepError, normalize_to_proxy, probe_media
+from reel_factory.render import RenderError, render_reel
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
 from reel_factory.validator import ValidationIssue, validate_manifest
 
@@ -202,12 +203,6 @@ def _require_ffmpeg_tools() -> None:
         raise typer.Exit(code=1)
 
 
-def _require_ffmpeg_only() -> None:
-    if not shutil.which("ffmpeg"):
-        console.print("[red]ffmpeg must be on PATH[/red]")
-        raise typer.Exit(code=1)
-
-
 @app.command()
 def analyze(
     raw: Annotated[Path, typer.Option("--raw", exists=True, file_okay=False, dir_okay=True)],
@@ -242,6 +237,67 @@ def broll_prep(
     """Generate contact sheets for b-roll clips not yet in the index."""
     _require_ffmpeg_tools()
     prepare_broll_sheets(broll_dir=broll_dir, index_path=index)
+    raise typer.Exit(code=0)
+
+
+@app.command()
+def render(
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", exists=True, readable=True),
+    ] = None,
+    analysis: Annotated[
+        Path | None,
+        typer.Option("--analysis", exists=True, readable=True),
+    ] = None,
+    broll_index: Annotated[
+        Path | None,
+        typer.Option("--broll-index", exists=True, readable=True),
+    ] = None,
+    mode: Annotated[str, typer.Option("--mode")] = "preview",
+) -> None:
+    """Render a reel preview or final export with publishing kit artifacts."""
+    if mode not in {"preview", "final"}:
+        console.print("[red]--mode must be preview or final[/red]")
+        raise typer.Exit(code=1)
+
+    if manifest is None or analysis is None:
+        console.print("[red]--manifest and --analysis are required[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        manifest_model = ReelManifest.model_validate(_load_json(manifest))
+        analysis_model = AnalysisResult.model_validate(_load_json(analysis))
+        index_model = (
+            BrollIndex.model_validate(_load_json(broll_index)) if broll_index else None
+        )
+    except ValidationError as exc:
+        console.print("[red]Parse error[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        console.print(f"[red]Invalid JSON: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    try:
+        outputs = render_reel(
+            manifest_model,
+            analysis_model,
+            broll_index=index_model,
+            work_dir=Path("work"),
+            export_dir=Path("Export"),
+            mode=mode,  # type: ignore[arg-type]
+        )
+    except (RenderError, MediaPrepError, RuntimeError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if outputs.preview_mp4:
+        console.print(f"[green]preview[/green] {outputs.preview_mp4}")
+    if outputs.final_mp4:
+        console.print(f"[green]final[/green] {outputs.final_mp4}")
+    if outputs.srt:
+        console.print(f"[green]srt[/green] {outputs.srt}")
     raise typer.Exit(code=0)
 
 

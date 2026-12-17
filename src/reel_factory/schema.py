@@ -95,6 +95,7 @@ class TimelineSegment(BaseModel):
     pip_position: Literal["none", "bottom_left", "top_left"] = "none"
     micro_zoom: bool = False
     is_final_outro: bool = False
+    speaker_sync_start: float | None = None
 
     @model_validator(mode="after")
     def _segment_invariants(self) -> TimelineSegment:
@@ -227,7 +228,7 @@ class ReelManifest(BaseModel):
 
     schema_version: SCHEMA_VERSION
     reel_id: str
-    framing_mode: Literal["full_bleed_chin_safe", "standard_safe"]
+    framing_mode: Literal["full_bleed_chin_safe", "standard_safe", "framed_4x3_top_header"]
     top_header_text: str
     hook_badge_text: str
     segments: list[TimelineSegment]
