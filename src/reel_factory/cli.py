@@ -14,9 +14,11 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from reel_factory.analyze import analyze_reel
+from reel_factory.broll_prep import prepare_broll_sheets
 from reel_factory.media_prep import MediaPrepError, normalize_to_proxy, probe_media
 from reel_factory.qa import QaRuntimeError, QaViolation, generate_qa_artifacts
-from reel_factory.render import run_preview_pipeline
+from reel_factory.render import RenderError, render_reel
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
 from reel_factory.validator import ValidationIssue, validate_manifest
 
@@ -196,6 +198,49 @@ def prep(
     raise typer.Exit(code=0 if successes else 1)
 
 
+def _require_ffmpeg_tools() -> None:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        console.print("[red]ffmpeg and ffprobe must be on PATH[/red]")
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def analyze(
+    raw: Annotated[Path, typer.Option("--raw", exists=True, file_okay=False, dir_okay=True)],
+    reel_id: Annotated[str, typer.Option("--reel-id")],
+    force: Annotated[bool, typer.Option("--force")] = False,
+    work_dir: Annotated[
+        Path,
+        typer.Option("--work-dir", writable=True, resolve_path=True),
+    ] = Path("work"),
+) -> None:
+    """Analyze raw media into work/<reel_id>/analysis.json."""
+    _require_ffmpeg_tools()
+    try:
+        result = analyze_reel(raw, reel_id, work_dir=work_dir, force=force)
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    analysis_path = work_dir / reel_id / "analysis.json"
+    console.print(str(analysis_path))
+    _ = result
+    raise typer.Exit(code=0)
+
+
+@app.command("broll-prep")
+def broll_prep(
+    broll_dir: Annotated[
+        Path,
+        typer.Option("--broll-dir", exists=True, file_okay=False, dir_okay=True),
+    ] = Path("Broll"),
+    index: Annotated[Path, typer.Option("--index")] = Path("Broll/index.json"),
+) -> None:
+    """Generate contact sheets for b-roll clips not yet in the index."""
+    _require_ffmpeg_tools()
+    prepare_broll_sheets(broll_dir=broll_dir, index_path=index)
+    raise typer.Exit(code=0)
+
+
 def _print_qa_violations(violations: list[QaViolation]) -> None:
     if not violations:
         return
@@ -259,28 +304,36 @@ def qa(
 
 @app.command()
 def render(
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", exists=True, readable=True),
+    ] = None,
+    analysis: Annotated[
+        Path | None,
+        typer.Option("--analysis", exists=True, readable=True),
+    ] = None,
+    broll_index: Annotated[
+        Path | None,
+        typer.Option("--broll-index", exists=True, readable=True),
+    ] = None,
     mode: Annotated[str, typer.Option("--mode")] = "preview",
-    manifest: Annotated[Path, typer.Option("--manifest", exists=True, readable=True)] = ...,
-    analysis: Annotated[Path, typer.Option("--analysis", exists=True, readable=True)] = ...,
-    source: Annotated[
-        Path | None,
-        typer.Option("--source", exists=True, readable=True),
-    ] = None,
-    output: Annotated[Path | None, typer.Option("--output", writable=True)] = None,
-    cover: Annotated[
-        Path | None,
-        typer.Option("--cover", exists=True, readable=True),
-    ] = None,
     skip_qa: Annotated[bool, typer.Option("--skip-qa", help="Skip post-render visual QA.")] = False,
 ) -> None:
-    """Render reel output (preview mode scales to 540×960 and runs QA by default)."""
-    if mode != "preview":
-        console.print("[red]only --mode preview is supported in this release[/red]")
+    """Render a reel preview or final export with publishing kit artifacts."""
+    if mode not in {"preview", "final"}:
+        console.print("[red]--mode must be preview or final[/red]")
+        raise typer.Exit(code=1)
+
+    if manifest is None or analysis is None:
+        console.print("[red]--manifest and --analysis are required[/red]")
         raise typer.Exit(code=1)
 
     try:
         manifest_model = ReelManifest.model_validate(_load_json(manifest))
         analysis_model = AnalysisResult.model_validate(_load_json(analysis))
+        index_model = (
+            BrollIndex.model_validate(_load_json(broll_index)) if broll_index else None
+        )
     except ValidationError as exc:
         console.print("[red]Parse error[/red]")
         console.print(str(exc))
@@ -289,28 +342,33 @@ def render(
         console.print(f"[red]Invalid JSON: {exc}[/red]")
         raise typer.Exit(code=1) from exc
 
-    src = source or Path(manifest_model.segments[0].source_path or ".")
-    if not src.is_file():
-        console.print(f"[red]source video not found: {src}[/red]")
-        raise typer.Exit(code=1)
-    out_video = output or Path.cwd() / "work" / manifest_model.reel_id / "preview.mp4"
-
     try:
-        ig_mask, passed = run_preview_pipeline(
-            source_video=src,
-            manifest=manifest_model,
-            analysis=analysis_model,
-            output_video=out_video,
-            cover_path=cover,
+        outputs = render_reel(
+            manifest_model,
+            analysis_model,
+            broll_index=index_model,
+            work_dir=Path("work"),
+            export_dir=Path("Export"),
+            mode=mode,  # type: ignore[arg-type]
             skip_qa=skip_qa,
         )
-    except QaRuntimeError as exc:
-        console.print(f"[red]render failed[/red]: {exc}")
+    except (RenderError, MediaPrepError, RuntimeError, QaRuntimeError) as exc:
+        console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
 
-    if ig_mask is not None:
-        console.print(f"[bold]QA IG mask:[/bold] {ig_mask}")
-    raise typer.Exit(code=0 if passed else 1)
+    if outputs.preview_mp4:
+        console.print(f"[green]preview[/green] {outputs.preview_mp4}")
+    if outputs.final_mp4:
+        console.print(f"[green]final[/green] {outputs.final_mp4}")
+    if outputs.srt:
+        console.print(f"[green]srt[/green] {outputs.srt}")
+    if outputs.qa_ig_mask_path is not None:
+        console.print(f"[bold]QA IG mask:[/bold] {outputs.qa_ig_mask_path}")
+    exit_code = 0
+    if mode == "preview" and not skip_qa and outputs.qa_passed is False:
+        _print_qa_violations(outputs.qa_violations)
+        exit_code = 1
+    raise typer.Exit(code=exit_code)
 
 
 if __name__ == "__main__":

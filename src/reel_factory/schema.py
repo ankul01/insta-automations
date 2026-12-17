@@ -25,12 +25,16 @@ class PauseWindow(BaseModel):
 
     start: float
     end: float
+    duration: float | None = None
 
 
 class FaceMetrics(BaseModel):
     model_config = _MODEL_CONFIG
 
     chin_y_p95: float | None = None
+    safe_y_min: float = 250.0
+    frame_width: int = 1080
+    frame_height: int = 1920
 
 
 class SourceClipInfo(BaseModel):
@@ -55,13 +59,17 @@ class AnalysisResult(BaseModel):
     face: FaceMetrics = Field(default_factory=FaceMetrics)
     pauses: list[PauseWindow] = Field(default_factory=list)
     safe_y_min: float = 250.0
+    input_fingerprint: str | None = None
 
 
 class BrollClipMeta(BaseModel):
     model_config = _MODEL_CONFIG
 
+    clip_id: str | None = None
     source_path: str
     duration: float
+    sha256: str | None = None
+    filename: str | None = None
     keywords: list[str] = Field(default_factory=list)
     best_start: float = 0.0
     best_end: float | None = None
@@ -87,6 +95,7 @@ class TimelineSegment(BaseModel):
     pip_position: Literal["none", "bottom_left", "top_left"] = "none"
     micro_zoom: bool = False
     is_final_outro: bool = False
+    speaker_sync_start: float | None = None
 
     @model_validator(mode="after")
     def _segment_invariants(self) -> TimelineSegment:
@@ -219,7 +228,7 @@ class ReelManifest(BaseModel):
 
     schema_version: SCHEMA_VERSION
     reel_id: str
-    framing_mode: Literal["full_bleed_chin_safe", "standard_safe"]
+    framing_mode: Literal["full_bleed_chin_safe", "standard_safe", "framed_4x3_top_header"]
     top_header_text: str
     hook_badge_text: str
     segments: list[TimelineSegment]

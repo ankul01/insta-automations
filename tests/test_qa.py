@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 from PIL import Image
 from typer.testing import CliRunner
 
@@ -17,12 +18,15 @@ from reel_factory.qa import (
     QA_STRIP_LABELS,
     QaReport,
     QaViolation,
+    _scale_y_to_preview,
     generate_qa_artifacts,
+    qa_frame_timestamps,
     rect_intersects_preview_dead_zone,
     report_passed,
 )
 from reel_factory.schema import (
     AnalysisResult,
+    CaptionHighlight,
     FaceMetrics,
     InfoCardOverlay,
     OverlayRect,
@@ -30,6 +34,7 @@ from reel_factory.schema import (
     SourceClipInfo,
     TimedBullet,
     TimelineSegment,
+    WordTiming,
 )
 
 runner = CliRunner()
@@ -105,6 +110,7 @@ def test_generate_qa_artifacts_passes_compliant_synthetic(
     assert (out_dir / "qa_report.json").is_file()
     payload = json.loads((out_dir / "qa_report.json").read_text(encoding="utf-8"))
     assert payload["passed"] is True
+    assert not (out_dir / ".qa_frames").exists()
 
 
 def test_qa_warns_mask_missing_standalone(
@@ -270,18 +276,47 @@ def test_qa_ig_mask_all_cells(
 ) -> None:
     mask_dir = tmp_path / "masks"
     _write_compliant_masks(mask_dir)
+    chin = 1100.0
     report = generate_qa_artifacts(
         synthetic_portrait_clip,
-        _speaker_manifest(),
-        _basic_analysis(),
+        _speaker_manifest(framing_mode="full_bleed_chin_safe"),
+        _basic_analysis(chin=chin),
         None,
         tmp_path / "out",
         overlay_mask_dir=mask_dir,
     )
-    strip = Image.open(report.qa_strip_path)
-    mask = Image.open(report.qa_ig_mask_path)
-    assert strip.size == (PREVIEW_WIDTH * 3, PREVIEW_HEIGHT * 2)
-    assert mask.size == strip.size
+    with Image.open(report.qa_strip_path) as strip, Image.open(report.qa_ig_mask_path) as mask:
+        assert strip.size == (PREVIEW_WIDTH * 3, PREVIEW_HEIGHT * 2)
+        assert mask.size == strip.size
+        arr = np.array(mask)
+    chin_row = _scale_y_to_preview(chin + 40)
+    top_band = _scale_y_to_preview(250) // 2
+    for col in range(3):
+        for row in range(2):
+            x0 = col * PREVIEW_WIDTH
+            y0 = row * PREVIEW_HEIGHT
+            cell = arr[y0 : y0 + PREVIEW_HEIGHT, x0 : x0 + PREVIEW_WIDTH]
+            assert int(cell[:top_band, 10, 0].mean()) > int(cell[:top_band, 10, 1].mean())
+            assert int(cell[chin_row, PREVIEW_WIDTH // 2, 1]) > int(
+                cell[chin_row, PREVIEW_WIDTH // 2, 0]
+            )
+            assert int(cell[chin_row, PREVIEW_WIDTH // 2, 1]) >= 180
+
+
+def test_qa_caption_timestamp_prefers_highlight_word() -> None:
+    manifest = _speaker_manifest().model_copy(
+        update={"caption_highlights": [CaptionHighlight(text="target", start=0.0, end=1.0)]},
+    )
+    analysis = _basic_analysis().model_copy(
+        update={
+            "words": [
+                WordTiming(word="other", start=0.1, end=0.3),
+                WordTiming(word="target", start=0.4, end=0.6),
+            ],
+        },
+    )
+    frames = qa_frame_timestamps(manifest, analysis)
+    assert frames["caption"] == pytest.approx(0.5, abs=0.05)
 
 
 def test_cli_qa_exit_codes(tmp_path: Path) -> None:

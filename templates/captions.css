@@ -1,0 +1,21 @@
+/* Warm parenting kinetic caption styles (pycaps Pictex / Css subset). */
+
+.word {
+  color: #f8f4ec;
+  font-family: "Noto Sans", "DejaVu Sans", sans-serif;
+  font-weight: 700;
+  font-size: 42px;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.word-being-narrated {
+  color: #ffffff;
+  transform: scale(1.08);
+}
+
+.word-emphasis,
+.word[data-highlight="true"] {
+  font-family: "Noto Serif", "DejaVu Serif", serif;
+  font-style: italic;
+  color: #ffe8c8;
+}

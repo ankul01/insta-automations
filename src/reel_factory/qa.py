@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
@@ -11,6 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
+from reel_factory import cards
 from reel_factory.schema import (
     AnalysisResult,
     OverlayRect,
@@ -31,13 +33,11 @@ IG_TOP_DEAD_Y = 250
 IG_BOTTOM_DEAD_Y = 1480
 IG_LEFT_DEAD_X = 60
 IG_RAIL_DEAD_X = 900
+IG_RAIL_DEAD_Y = 900
 CHIN_BUFFER_PX = 40
 ALPHA_VIOLATION_THRESHOLD = 128
 SCALE_X = PREVIEW_WIDTH / CANVAS_WIDTH
 SCALE_Y = PREVIEW_HEIGHT / CANVAS_HEIGHT
-
-PIP_BOTTOM_LEFT_RECT = OverlayRect(x1=60, y1=1080, x2=340, y2=1360)
-PIP_TOP_LEFT_RECT = OverlayRect(x1=60, y1=260, x2=340, y2=540)
 
 QA_STRIP_LABELS: tuple[str, ...] = (
     "hook",
@@ -98,16 +98,19 @@ def _scale_rect_to_preview(rect: OverlayRect) -> tuple[int, int, int, int]:
 
 
 def _pip_rect_for_segment(segment: TimelineSegment) -> OverlayRect | None:
-    try:
-        from reel_factory.render import get_pip_rect
+    if segment.pip_position in {"bottom_left", "top_left"}:
+        return cards.get_pip_rect(segment.pip_position)
+    return None
 
-        return get_pip_rect(segment)
-    except ImportError:
-        if segment.pip_position == "bottom_left":
-            return PIP_BOTTOM_LEFT_RECT
-        if segment.pip_position == "top_left":
-            return PIP_TOP_LEFT_RECT
-        return None
+
+def _caption_highlight_texts(manifest: ReelManifest) -> set[str]:
+    texts: set[str] = set()
+    for item in manifest.caption_highlights:
+        if isinstance(item, str):
+            texts.add(item.lower())
+        else:
+            texts.add(item.text.lower())
+    return texts
 
 
 def _build_ig_dead_zone_mask(width: int, height: int) -> np.ndarray:
@@ -116,7 +119,7 @@ def _build_ig_dead_zone_mask(width: int, height: int) -> np.ndarray:
     bottom_y = _scale_y_to_preview(IG_BOTTOM_DEAD_Y)
     left_x = _scale_x_to_preview(IG_LEFT_DEAD_X)
     rail_x = _scale_x_to_preview(IG_RAIL_DEAD_X)
-    rail_y = _scale_y_to_preview(IG_RAIL_DEAD_X)
+    rail_y = _scale_y_to_preview(IG_RAIL_DEAD_Y)
 
     mask[:top_y, :] = True
     if bottom_y < height:
@@ -184,7 +187,7 @@ def _speaker_at_time(t: float, manifest: ReelManifest) -> bool:
 
 def _caption_timestamp(manifest: ReelManifest, analysis: AnalysisResult) -> float:
     duration = _reel_duration(manifest)
-    highlight_texts = {h.text.lower() for h in manifest.caption_highlights}
+    highlight_texts = _caption_highlight_texts(manifest)
     fallback: float | None = None
     for seg, out_start, out_end in _output_timeline(manifest.segments):
         if seg.type != "speaker":
@@ -326,8 +329,9 @@ def _extract_frame_ffmpeg(video_path: Path, t: float, dest: Path) -> None:
 
 
 def _load_cover_preview(cover_path: Path) -> Image.Image:
-    img = Image.open(cover_path).convert("RGB")
-    return img.resize((PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.LANCZOS)
+    with Image.open(cover_path) as img:
+        rgb = img.convert("RGB")
+    return rgb.resize((PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.LANCZOS)
 
 
 def _sample_frames(
@@ -345,10 +349,11 @@ def _sample_frames(
         t = timestamps[label]
         still = tmp_dir / f"{label}.jpg"
         _extract_frame_ffmpeg(video_path, t, still)
-        raw = Image.open(still).convert("RGB")
-        if raw.size != (PREVIEW_WIDTH, PREVIEW_HEIGHT):
-            raw = raw.resize((PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.LANCZOS)
-        cells[label] = raw
+        with Image.open(still) as raw:
+            frame = raw.convert("RGB")
+        if frame.size != (PREVIEW_WIDTH, PREVIEW_HEIGHT):
+            frame = frame.resize((PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.LANCZOS)
+        cells[label] = frame
     return cells
 
 
@@ -387,7 +392,7 @@ def _draw_dead_zones_on_cell(
     bottom_y = _scale_y_to_preview(IG_BOTTOM_DEAD_Y)
     left_x = _scale_x_to_preview(IG_LEFT_DEAD_X)
     rail_x = _scale_x_to_preview(IG_RAIL_DEAD_X)
-    rail_y = _scale_y_to_preview(IG_RAIL_DEAD_X)
+    rail_y = _scale_y_to_preview(IG_RAIL_DEAD_Y)
     red = (255, 0, 0, 90)
 
     draw.rectangle([(0, 0), (PREVIEW_WIDTH, top_y)], fill=red)
@@ -423,17 +428,18 @@ def _alpha_mask_violations(
     *,
     label: str,
 ) -> list[QaViolation]:
-    raw = Image.open(mask_path).convert("L")
-    if raw.size != (PREVIEW_WIDTH, PREVIEW_HEIGHT):
-        raw = raw.resize((PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.NEAREST)
-    arr = np.array(raw)
+    with Image.open(mask_path) as raw:
+        gray = raw.convert("L")
+        if gray.size != (PREVIEW_WIDTH, PREVIEW_HEIGHT):
+            gray = gray.resize((PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.NEAREST)
+        arr = np.array(gray)
     violations: list[QaViolation] = []
     opaque = arr >= ALPHA_VIOLATION_THRESHOLD
     top_y = _scale_y_to_preview(IG_TOP_DEAD_Y)
     bottom_y = _scale_y_to_preview(IG_BOTTOM_DEAD_Y)
     left_x = _scale_x_to_preview(IG_LEFT_DEAD_X)
     rail_x = _scale_x_to_preview(IG_RAIL_DEAD_X)
-    rail_y = _scale_y_to_preview(IG_RAIL_DEAD_X)
+    rail_y = _scale_y_to_preview(IG_RAIL_DEAD_Y)
     h, _w = arr.shape
     top_band = opaque.copy()
     top_band[top_y:, :] = False
@@ -555,11 +561,13 @@ def _check_collisions(
                     )
                 )
                 continue
-            chin_for_label = (
-                chin_mask_full
-                if chin_mask_full is not None and _speaker_at_time(timestamps[label], manifest)
-                else None
-            )
+            chin_for_label = None
+            if (
+                label != "cover"
+                and chin_mask_full is not None
+                and _speaker_at_time(timestamps[label], manifest)
+            ):
+                chin_for_label = chin_mask_full
             violations.extend(
                 _alpha_mask_violations(mask_file, chin_for_label, label=label)
             )
@@ -600,20 +608,23 @@ def generate_qa_artifacts(
         video_duration=video_duration,
     )
 
-    tmp_dir = out_dir / ".qa_frames"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    cells = _sample_frames(video_path, timestamps, cover_path=cover_path, tmp_dir=tmp_dir)
-
-    strip_path = out_dir / "qa_strip.jpg"
-    ig_mask_path = out_dir / "qa_ig_mask.jpg"
-    strip = _build_contact_sheet(cells)
-    strip.save(strip_path, quality=90)
-    ig_sheet = _build_ig_mask_sheet(
-        cells,
-        chin_y_p95=analysis.face.chin_y_p95,
-        framing_mode=manifest.framing_mode,
-    )
-    ig_sheet.save(ig_mask_path, quality=85)
+    with tempfile.TemporaryDirectory(prefix="qa_frames_") as tmp:
+        cells = _sample_frames(
+            video_path,
+            timestamps,
+            cover_path=cover_path,
+            tmp_dir=Path(tmp),
+        )
+        strip_path = out_dir / "qa_strip.jpg"
+        ig_mask_path = out_dir / "qa_ig_mask.jpg"
+        strip = _build_contact_sheet(cells)
+        strip.save(strip_path, quality=90)
+        ig_sheet = _build_ig_mask_sheet(
+            cells,
+            chin_y_p95=analysis.face.chin_y_p95,
+            framing_mode=manifest.framing_mode,
+        )
+        ig_sheet.save(ig_mask_path, quality=85)
 
     violations = _check_collisions(manifest, analysis, timestamps, mask_dir)
 
