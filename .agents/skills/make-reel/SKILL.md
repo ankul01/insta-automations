@@ -9,6 +9,8 @@ Apply **`GEMINI.md`**, **`Style/style-guide.md`**, and this skill on every step.
 
 B-roll comes **only** from existing clips in **`Broll/`**—never search or download external footage. Instagram (**`@aarya.choudhary18`**) and YouTube are read-only references; never post or interact on the creator’s behalf.
 
+After first-time setup (`scripts/setup_laptop.sh`), `uv run reel doctor` should report a healthy environment before you start a reel.
+
 ## Canonical CLI blocks (with B-roll)
 
 Replace `<slug>` and `<raw-dir>` only.
@@ -38,6 +40,22 @@ uv run reel render --mode final \
 ```
 
 **No-B-roll reels:** When the manifest has no B-roll segments, omit `--broll-index Broll/index.json` from `validate` and `render` commands (keep `--manifest` and `--analysis`).
+
+### No-B-roll variant
+
+```bash
+uv run reel validate \
+  --manifest work/<slug>/reel_manifest.json \
+  --analysis work/<slug>/analysis.json
+
+uv run reel render --mode preview \
+  --manifest work/<slug>/reel_manifest.json \
+  --analysis work/<slug>/analysis.json
+
+uv run reel render --mode final \
+  --manifest work/<slug>/reel_manifest.json \
+  --analysis work/<slug>/analysis.json
+```
 
 ## Eight-step flow
 

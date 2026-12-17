@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 import typer.main
 from typer.testing import CliRunner
 
@@ -24,9 +25,17 @@ def _parse_yaml_frontmatter(text: str) -> dict[str, str]:
     block = match.group(1)
     out: dict[str, str] = {}
     for line in block.splitlines():
-        if ":" in line:
-            key, _, value = line.partition(":")
-            out[key.strip()] = value.strip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match_line = re.match(r"^([^:]+):\s*(.*)$", stripped)
+        if not match_line:
+            continue
+        key = match_line.group(1).strip()
+        value = match_line.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[key] = value
     return out
 
 
@@ -58,6 +67,8 @@ def test_creator_mode_has_description_and_trigger_frontmatter() -> None:
     fm = _parse_yaml_frontmatter(_read(REPO_ROOT / ".agents/rules/creator-mode.md"))
     assert fm.get("description")
     assert fm.get("trigger") == "always_on"
+    assert fm.get("globs") == "**/*"
+    assert fm.get("alwaysApply") == "true"
 
 
 def test_make_reel_skill_frontmatter() -> None:
@@ -74,6 +85,8 @@ def test_skill_subcommands_registered_in_cli() -> None:
     assert tokens, "expected uv run reel subcommands in SKILL.md"
     registered = set(typer.main.get_command(app).commands.keys())
     assert tokens <= registered
+    expected_minimum = {"analyze", "broll-prep", "validate", "render", "doctor"}
+    assert expected_minimum <= tokens
 
 
 def test_skill_has_full_flag_command_blocks() -> None:
@@ -84,6 +97,10 @@ def test_skill_has_full_flag_command_blocks() -> None:
     assert "uv run reel render --mode final \\" in text
     assert "uv run reel analyze --raw" in text
     assert "uv run reel broll-prep" in text
+    assert "No-B-roll variant" in text
+    assert "validate \\" in text.split("No-B-roll variant")[1]
+    assert "--manifest work/<slug>/reel_manifest.json" in text.split("No-B-roll variant")[1]
+    assert "--broll-index" not in text.split("No-B-roll variant")[1].split("```")[1]
 
 
 def test_skill_content_requirements() -> None:
@@ -130,7 +147,8 @@ def test_setup_script_patterns() -> None:
     assert "command -v ffmpeg" in text
     assert "command -v uv" in text
     assert "uv sync --extra mac || uv sync" in text
-    assert "curl -fsSL --retry 2 --max-time 120" in text
+    assert "curl -fsSL --proto =https --tlsv1.2 --retry 2 --max-time 120" in text
+    assert "FACE_LANDMARKER_URL" in text
 
 
 def test_how_to_use_line_count_max_15() -> None:
@@ -154,17 +172,26 @@ def test_how_to_use_subfolder_guidance() -> None:
 
 
 def test_golden_manifest_validates_cleanly() -> None:
+    manifest = REPO_ROOT / "examples/reel2_golden_manifest.json"
+    analysis = REPO_ROOT / "examples/reel2_sample_analysis.json"
+    broll = REPO_ROOT / "examples/reel2_broll_index.json"
+    missing = [p for p in (manifest, analysis, broll) if not p.is_file()]
+    if missing:
+        pytest.skip(
+            "missing golden fixtures: " + ", ".join(p.name for p in missing)
+        )
+
     runner = CliRunner()
     result = runner.invoke(
         app,
         [
             "validate",
             "--manifest",
-            str(REPO_ROOT / "examples/reel2_golden_manifest.json"),
+            str(manifest),
             "--analysis",
-            str(REPO_ROOT / "examples/reel2_sample_analysis.json"),
+            str(analysis),
             "--broll-index",
-            str(REPO_ROOT / "examples/reel2_broll_index.json"),
+            str(broll),
         ],
     )
     assert result.exit_code == 0

@@ -12,11 +12,16 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
-  if brew list ffmpeg >/dev/null 2>&1; then
-    :
-  else
-    brew install ffmpeg
-  fi
+  brew install ffmpeg
+fi
+
+if ! ffmpeg -hide_banner -filters 2>/dev/null | grep -q lavfi; then
+  echo "ffmpeg is missing lavfi filter support (required for SFX placeholders)." >&2
+  exit 1
+fi
+if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; then
+  echo "ffmpeg is missing libx264 encoder support." >&2
+  exit 1
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -34,19 +39,80 @@ else
 fi
 
 MODEL_PATH=".cache/models/face_landmarker.task"
-if [[ ! -f "${MODEL_PATH}" ]]; then
-  mkdir -p .cache/models
+mkdir -p .cache/models
+
+ensure_face_landmarker_model_file() {
+  if [[ -f "${MODEL_PATH}" ]]; then
+    return 0
+  fi
+
+  local lock_dir=".cache/models/.face_landmarker.download.lock"
+  if ! mkdir "${lock_dir}" 2>/dev/null; then
+    local waited=0
+    while [[ ! -f "${MODEL_PATH}" ]] && [[ -d "${lock_dir}" ]] && (( waited < 180 )); do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if [[ -f "${MODEL_PATH}" ]]; then
+      return 0
+    fi
+    echo "Timed out waiting for face landmarker model download." >&2
+    return 1
+  fi
+
+  local tmp_path
+  tmp_path="$(mktemp "${MODEL_PATH}.XXXXXX")"
+
+  cleanup_model_download() {
+    rm -f "${tmp_path}"
+    rmdir "${lock_dir}" 2>/dev/null || true
+  }
+  trap cleanup_model_download EXIT
+
+  if [[ -f "${MODEL_PATH}" ]]; then
+    cleanup_model_download
+    trap - EXIT
+    return 0
+  fi
+
   if uv run python -c "
 from reel_factory.analyze import _ensure_face_landmarker_model
 _ensure_face_landmarker_model()
-" 2>/dev/null; then
+"; then
     :
-  else
-    URL="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
-    curl -fsSL --retry 2 --max-time 120 -o "${MODEL_PATH}.tmp" "${URL}"
-    mv "${MODEL_PATH}.tmp" "${MODEL_PATH}"
+  elif [[ ! -f "${MODEL_PATH}" ]]; then
+    # Fallback URL matches RF-03 reel_factory.analyze.FACE_LANDMARKER_URL
+    local face_landmarker_url
+    face_landmarker_url="$(
+      uv run python -c "from reel_factory.analyze import FACE_LANDMARKER_URL; print(FACE_LANDMARKER_URL, end='')"
+    )"
+    if [[ "${face_landmarker_url}" != https://* ]]; then
+      echo "Invalid face landmarker model URL." >&2
+      return 1
+    fi
+    if ! curl -fsSL --proto =https --tlsv1.2 --retry 2 --max-time 120 \
+      -o "${tmp_path}" "${face_landmarker_url}"; then
+      echo "Failed to download face landmarker model." >&2
+      return 1
+    fi
+    if ! mv -n "${tmp_path}" "${MODEL_PATH}"; then
+      if [[ ! -f "${MODEL_PATH}" ]]; then
+        echo "Failed to install face landmarker model." >&2
+        return 1
+      fi
+    fi
   fi
-fi
+
+  cleanup_model_download
+  trap - EXIT
+
+  if [[ ! -f "${MODEL_PATH}" ]]; then
+    echo "Face landmarker model is missing after download." >&2
+    return 1
+  fi
+}
+
+ensure_face_landmarker_model_file
 
 mkdir -p assets/sfx
 if [[ ! -f assets/sfx/whoosh.wav ]]; then
