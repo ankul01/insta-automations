@@ -14,7 +14,6 @@ from typer.testing import CliRunner
 from reel_factory import captions, media_prep
 from reel_factory.cards import (
     cover_title_placement,
-    dominant_color,
     get_pip_rect,
     render_cover_jpg,
     render_cta_png,
