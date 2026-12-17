@@ -17,6 +17,7 @@ from rich.table import Table
 from reel_factory.analyze import analyze_reel
 from reel_factory.broll_prep import prepare_broll_sheets
 from reel_factory.media_prep import MediaPrepError, normalize_to_proxy, probe_media
+from reel_factory.qa import QaRuntimeError, QaViolation, generate_qa_artifacts
 from reel_factory.render import RenderError, render_reel
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest
 from reel_factory.validator import ValidationIssue, validate_manifest
@@ -240,6 +241,67 @@ def broll_prep(
     raise typer.Exit(code=0)
 
 
+def _print_qa_violations(violations: list[QaViolation]) -> None:
+    if not violations:
+        return
+    table = Table(title="QA violations")
+    table.add_column("Code")
+    table.add_column("Severity")
+    table.add_column("Message")
+    for v in violations:
+        table.add_row(v.code, v.severity, v.message)
+    console.print(table)
+
+
+@app.command()
+def qa(
+    video: Annotated[Path, typer.Option("--video", exists=True, readable=True)],
+    manifest: Annotated[Path, typer.Option("--manifest", exists=True, readable=True)],
+    analysis: Annotated[Path, typer.Option("--analysis", exists=True, readable=True)],
+    cover: Annotated[
+        Path | None,
+        typer.Option("--cover", exists=True, readable=True),
+    ] = None,
+    out_dir: Annotated[
+        Path | None,
+        typer.Option("--out-dir", writable=True, resolve_path=True),
+    ] = None,
+    overlay_mask_dir: Annotated[
+        Path | None,
+        typer.Option("--overlay-mask-dir", exists=True, file_okay=False, resolve_path=True),
+    ] = None,
+) -> None:
+    """Run visual QA on a preview render and write qa_strip / qa_ig_mask artifacts."""
+    try:
+        manifest_model = ReelManifest.model_validate(_load_json(manifest))
+        analysis_model = AnalysisResult.model_validate(_load_json(analysis))
+    except ValidationError as exc:
+        console.print("[red]Parse error[/red]")
+        console.print(str(exc))
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        console.print(f"[red]Invalid JSON: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    destination = out_dir if out_dir is not None else video.parent
+    try:
+        report = generate_qa_artifacts(
+            video,
+            manifest_model,
+            analysis_model,
+            cover,
+            destination,
+            overlay_mask_dir=overlay_mask_dir,
+        )
+    except QaRuntimeError as exc:
+        console.print(f"[red]QA failed[/red]: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_qa_violations(report.violations)
+    console.print(f"[bold]QA IG mask:[/bold] {report.qa_ig_mask_path}")
+    raise typer.Exit(code=0 if report.passed else 1)
+
+
 @app.command()
 def render(
     manifest: Annotated[
@@ -255,6 +317,7 @@ def render(
         typer.Option("--broll-index", exists=True, readable=True),
     ] = None,
     mode: Annotated[str, typer.Option("--mode")] = "preview",
+    skip_qa: Annotated[bool, typer.Option("--skip-qa", help="Skip post-render visual QA.")] = False,
 ) -> None:
     """Render a reel preview or final export with publishing kit artifacts."""
     if mode not in {"preview", "final"}:
@@ -287,8 +350,9 @@ def render(
             work_dir=Path("work"),
             export_dir=Path("Export"),
             mode=mode,  # type: ignore[arg-type]
+            skip_qa=skip_qa,
         )
-    except (RenderError, MediaPrepError, RuntimeError) as exc:
+    except (RenderError, MediaPrepError, RuntimeError, QaRuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
 
@@ -298,7 +362,13 @@ def render(
         console.print(f"[green]final[/green] {outputs.final_mp4}")
     if outputs.srt:
         console.print(f"[green]srt[/green] {outputs.srt}")
-    raise typer.Exit(code=0)
+    if outputs.qa_ig_mask_path is not None:
+        console.print(f"[bold]QA IG mask:[/bold] {outputs.qa_ig_mask_path}")
+    exit_code = 0
+    if mode == "preview" and not skip_qa and outputs.qa_passed is False:
+        _print_qa_violations(outputs.qa_violations)
+        exit_code = 1
+    raise typer.Exit(code=exit_code)
 
 
 if __name__ == "__main__":

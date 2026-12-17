@@ -5,17 +5,23 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from reel_factory import captions, cards, timeline_audio
 from reel_factory.media_prep import (
     concat_av_segments,
     normalize_to_proxy,
     prep_speaker_av,
+)
+from reel_factory.qa import (
+    QA_STRIP_LABELS,
+    QaViolation,
+    generate_qa_artifacts,
+    qa_timestamps_for_video,
 )
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest, SfxCue, TimelineSegment
 from reel_factory.validator import (
@@ -44,6 +50,9 @@ class RenderOutputs:
     cards_txt: Path | None
     cover_jpg: Path | None
     work_dir: Path
+    qa_ig_mask_path: Path | None = None
+    qa_passed: bool | None = None
+    qa_violations: list[QaViolation] = field(default_factory=list)
 
 
 def _repo_root() -> Path:
@@ -615,16 +624,16 @@ class _TimedOverlay:
     x: int
     y: int
     fade_in_sec: float = 0.0
+    is_fullscreen_backdrop: bool = False
 
 
-def _apply_card_overlays(
-    video_path: Path,
+def _collect_timed_overlays(
     manifest: ReelManifest,
     scratch: Path,
     *,
     canvas_w: int,
     canvas_h: int,
-) -> Path:
+) -> list[_TimedOverlay]:
     scale = canvas_w / 1080.0
     overlays: list[_TimedOverlay] = []
 
@@ -673,7 +682,16 @@ def _apply_card_overlays(
             img = cards.render_flash_card_png(overlay.text, (max(w, 1), max(h, 1)))
             png = scratch / f"overlay_{i}.png"
             img.save(png)
-            overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
+            overlays.append(
+                _TimedOverlay(
+                    png,
+                    overlay.start,
+                    overlay.end,
+                    x,
+                    y,
+                    is_fullscreen_backdrop=rect is None,
+                )
+            )
         elif overlay.type == "cta":
             img = cards.render_cta_png(overlay.handle, overlay.tagline)
             if scale != 1.0:
@@ -747,6 +765,117 @@ def _apply_card_overlays(
             )
         )
 
+    return overlays
+
+
+def _overlay_active_at(t: float, item: _TimedOverlay) -> bool:
+    return item.start <= t < item.end
+
+
+def _overlay_alpha_factor(t: float, item: _TimedOverlay) -> float:
+    if item.fade_in_sec <= 0:
+        return 1.0
+    if t < item.start:
+        return 0.0
+    if t >= item.start + item.fade_in_sec:
+        return 1.0
+    return max(0.0, (t - item.start) / item.fade_in_sec)
+
+
+def _rasterize_overlay_alpha_mask(
+    t: float,
+    overlays: list[_TimedOverlay],
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    *,
+    canvas_w: int,
+    canvas_h: int,
+) -> Image.Image:
+    mask = Image.new("L", (canvas_w, canvas_h), 0)
+    scale = canvas_w / 1080.0
+    draw = ImageDraw.Draw(mask)
+    for seg, out_start, out_end in output_timeline(manifest.segments):
+        if not (out_start <= t < out_end):
+            continue
+        if seg.pip_position == "none":
+            continue
+        pip = cards.get_pip_rect(seg.pip_position)
+        x1 = _scale_int(pip.x1, scale)
+        y1 = _scale_int(pip.y1, scale)
+        x2 = _scale_int(pip.x2, scale)
+        y2 = _scale_int(pip.y2, scale)
+        draw.rectangle([(x1, y1), (x2, y2)], fill=255)
+
+    for placement in captions.active_caption_placements_at(
+        t,
+        manifest,
+        analysis,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+    ):
+        alpha = placement.image.split()[3]
+        mask.paste(alpha, (placement.x, placement.y), alpha)
+
+    for item in overlays:
+        if not _overlay_active_at(t, item):
+            continue
+        if item.is_fullscreen_backdrop:
+            continue
+        rgba = Image.open(item.path).convert("RGBA")
+        alpha = rgba.split()[3]
+        factor = _overlay_alpha_factor(t, item)
+        if factor < 1.0:
+            alpha = alpha.point(lambda p, fade=factor: int(p * fade))
+        mask.paste(alpha, (item.x, item.y), alpha)
+    return mask
+
+
+def export_preview_qa_overlay_masks(
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    overlays: list[_TimedOverlay],
+    preview_mp4: Path,
+    *,
+    canvas_w: int,
+    canvas_h: int,
+    cover_path: Path | None = None,
+) -> Path:
+    mask_dir = preview_mp4.parent / f"{preview_mp4.stem}_overlay_mask"
+    mask_dir.mkdir(parents=True, exist_ok=True)
+    timestamps = qa_timestamps_for_video(
+        preview_mp4,
+        manifest,
+        analysis,
+        cover_path=cover_path,
+    )
+    for label in QA_STRIP_LABELS:
+        t = timestamps[label]
+        alpha_mask = _rasterize_overlay_alpha_mask(
+            t,
+            overlays,
+            manifest,
+            analysis,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+        )
+        alpha_mask.save(mask_dir / f"{label}.png")
+    return mask_dir
+
+
+def _apply_card_overlays(
+    video_path: Path,
+    manifest: ReelManifest,
+    scratch: Path,
+    *,
+    canvas_w: int,
+    canvas_h: int,
+) -> Path:
+    overlays = _collect_timed_overlays(
+        manifest,
+        scratch,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+    )
     if not overlays:
         return video_path
 
@@ -860,6 +989,7 @@ def render_reel(
     mode: Literal["preview", "final"] = "preview",
     sfx_dir: Path | None = None,
     media_root: Path | None = None,
+    skip_qa: bool = False,
 ) -> RenderOutputs:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RenderError("ffmpeg and ffprobe must be on PATH")
@@ -905,6 +1035,12 @@ def render_reel(
     concat_av_segments(segment_paths, concat_out)
 
     video = _apply_rewinds_inplace(concat_out, manifest, scratch)
+    timed_overlays = _collect_timed_overlays(
+        manifest,
+        scratch,
+        canvas_w=target_w,
+        canvas_h=target_h,
+    )
     video = _apply_card_overlays(video, manifest, scratch, canvas_w=target_w, canvas_h=target_h)
     captioned = scratch / "captioned.mp4"
     captions.render_kinetic_captions(video, analysis, manifest, captioned)
@@ -921,6 +1057,31 @@ def render_reel(
     if mode == "preview":
         preview_path = _safe_reel_artifact(work, reel_id, f"{reel_id}_preview.mp4")
         _mux_av(captioned, mastered, preview_path, mode="preview")
+        mask_dir = export_preview_qa_overlay_masks(
+            manifest,
+            analysis,
+            timed_overlays,
+            preview_path,
+            canvas_w=target_w,
+            canvas_h=target_h,
+        )
+        qa_ig_mask: Path | None = None
+        qa_passed: bool | None = None
+        qa_violations: list[QaViolation] = []
+        if skip_qa:
+            qa_passed = True
+        else:
+            report = generate_qa_artifacts(
+                preview_path,
+                manifest,
+                analysis,
+                None,
+                preview_path.parent,
+                overlay_mask_dir=mask_dir,
+            )
+            qa_ig_mask = report.qa_ig_mask_path
+            qa_passed = report.passed
+            qa_violations = report.violations
         return RenderOutputs(
             reel_id=reel_id,
             preview_mp4=preview_path,
@@ -929,6 +1090,9 @@ def render_reel(
             cards_txt=None,
             cover_jpg=None,
             work_dir=reel_work,
+            qa_ig_mask_path=qa_ig_mask,
+            qa_passed=qa_passed,
+            qa_violations=qa_violations,
         )
 
     export.mkdir(parents=True, exist_ok=True)

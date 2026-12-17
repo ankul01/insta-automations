@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -20,6 +21,13 @@ _RENDER_TIMEOUT_SEC = 300
 
 _CAP_X_MIN = 60
 _CAP_X_MAX = 900
+
+
+@dataclass(frozen=True)
+class CaptionPlacement:
+    image: Image.Image
+    x: int
+    y: int
 
 
 def default_captions_css_path() -> Path:
@@ -288,6 +296,63 @@ def _render_phrase_png(
     return img.crop((0, 0, width, min(height, bbox[3] + pad)))
 
 
+def _caption_layout_for_chunk(
+    chunk: list[WordTiming],
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    *,
+    canvas_w: int,
+    canvas_h: int,
+) -> CaptionPlacement:
+    scale = canvas_w / 1080.0
+    y1, y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
+    cap_x_min = int(_CAP_X_MIN * scale)
+    cap_x_max = int(_CAP_X_MAX * scale)
+    overlay_w = int((_CAP_X_MAX - _CAP_X_MIN) * scale)
+    pip_spans = pip_bottom_left_active_segments(manifest)
+    pip_rect_w = int(280 * scale)
+    highlights = {h.text.lower() for h in manifest.caption_highlights}
+    x = cap_x_min
+    for p0, p1 in pip_spans:
+        if chunk[0].start < p1 and chunk[-1].end > p0:
+            x = max(x, pip_rect_w + int(72 * scale))
+    chunk_w = min(overlay_w, max(32, cap_x_max - x))
+    img = _render_phrase_png(chunk, highlights, chunk_w, scale=scale)
+    y = min(y1, max(int(250 * scale), y2 - img.height))
+    return CaptionPlacement(image=img, x=x, y=y)
+
+
+def active_caption_placements_at(
+    t: float,
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    *,
+    canvas_w: int,
+    canvas_h: int,
+) -> list[CaptionPlacement]:
+    """Return kinetic caption overlays active at output timeline time ``t``."""
+    words = map_words_to_output_timeline(analysis, manifest)
+    flash_windows = flash_suppression_windows(manifest)
+    placements: list[CaptionPlacement] = []
+    for chunk in batch_phrase_chunks(words):
+        if not chunk:
+            continue
+        if not (chunk[0].start <= t < chunk[-1].end):
+            continue
+        if not phrase_enabled_on_timeline(chunk[0].start, chunk[-1].end, flash_windows=flash_windows):
+            continue
+        placements.append(
+            _caption_layout_for_chunk(
+                chunk,
+                manifest,
+                analysis,
+                canvas_w=canvas_w,
+                canvas_h=canvas_h,
+            )
+        )
+    return placements
+
+
 def _ensure_ffmpeg() -> None:
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg must be on PATH")
@@ -338,7 +403,6 @@ def render_kinetic_captions(
     words = map_words_to_output_timeline(analysis, manifest)
     flash_windows = flash_suppression_windows(manifest)
     chunks = batch_phrase_chunks(words)
-    highlights = {h.text.lower() for h in manifest.caption_highlights}
 
     probe = subprocess.run(
         [
@@ -365,13 +429,6 @@ def render_kinetic_captions(
         raise RuntimeError("ffprobe returned invalid width,height")
     wh = wh_raw.split(",")
     canvas_w, canvas_h = int(wh[0]), int(wh[1])
-    scale = canvas_w / 1080.0
-    y1, y2 = caption_band_y(manifest, analysis, canvas_h=canvas_h, scale=scale)
-    cap_x_min = int(_CAP_X_MIN * scale)
-    cap_x_max = int(_CAP_X_MAX * scale)
-    overlay_w = int((_CAP_X_MAX - _CAP_X_MIN) * scale)
-    pip_spans = pip_bottom_left_active_segments(manifest)
-    pip_rect_w = int(280 * scale)
 
     scratch = out_path.parent / "_caption_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -383,21 +440,21 @@ def render_kinetic_captions(
             continue
         if not phrase_enabled_on_timeline(chunk[0].start, chunk[-1].end, flash_windows=flash_windows):
             continue
-        x = cap_x_min
-        for p0, p1 in pip_spans:
-            if chunk[0].start < p1 and chunk[-1].end > p0:
-                x = max(x, pip_rect_w + int(72 * scale))
-        chunk_w = min(overlay_w, max(32, cap_x_max - x))
+        placement = _caption_layout_for_chunk(
+            chunk,
+            manifest,
+            analysis,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+        )
         png_path = scratch / f"cap_{idx}.png"
-        img = _render_phrase_png(chunk, highlights, chunk_w, scale=scale)
-        img.save(png_path)
+        placement.image.save(png_path)
         inputs.append(png_path)
         in_idx = len(inputs) - 1
-        y = min(y1, max(int(250 * scale), y2 - img.height))
         enable = f"between(t,{chunk[0].start:.3f},{chunk[-1].end:.3f})"
         out_label = f"[vcap{idx}]"
         filters.append(
-            f"{last_v}[{in_idx}:v]overlay=x={x}:y={y}:enable='{enable}'{out_label}"
+            f"{last_v}[{in_idx}:v]overlay=x={placement.x}:y={placement.y}:enable='{enable}'{out_label}"
         )
         last_v = out_label
 

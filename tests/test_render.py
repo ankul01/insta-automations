@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from PIL import Image
 from typer.testing import CliRunner
@@ -21,6 +22,7 @@ from reel_factory.cards import (
     render_hook_badge_png,
 )
 from reel_factory.cli import app
+from reel_factory.qa import QA_STRIP_LABELS, QaViolation, qa_timestamps_for_video
 from reel_factory.render import (
     RenderError,
     build_card_overlay_fade_filter,
@@ -347,19 +349,25 @@ def test_rewind_preserves_duration(render_media_tree: dict) -> None:
     assert abs(actual - expected) < 1 / 30 + 0.05
 
 
+def _mock_render_outputs(**kwargs: object) -> object:
+    defaults: dict[str, object] = {
+        "preview_mp4": Path("work/x/x_preview.mp4"),
+        "final_mp4": None,
+        "srt": None,
+        "cards_txt": None,
+        "cover_jpg": None,
+        "work_dir": Path("work/x"),
+        "qa_ig_mask_path": None,
+        "qa_passed": True,
+        "qa_violations": [],
+    }
+    defaults.update(kwargs)
+    return type("O", (), defaults)()
+
+
 def test_cli_render_invokes_engine() -> None:
     with patch("reel_factory.cli.render_reel") as mock_render:
-        mock_render.return_value = type(
-            "O",
-            (),
-            {
-                "preview_mp4": Path("work/x/x_preview.mp4"),
-                "final_mp4": None,
-                "srt": None,
-                "cards_txt": None,
-                "cover_jpg": None,
-            },
-        )()
+        mock_render.return_value = _mock_render_outputs()
         result = runner.invoke(
             app,
             [
@@ -661,3 +669,148 @@ def test_master_voice_two_pass_present(render_media_tree: dict) -> None:
         )
     assert any("print_format=json" in c for c in captured)
     assert any("measured_I=" in c for c in captured)
+
+
+def test_render_preview_auto_qa_writes_masks_and_artifacts(render_media_tree: dict) -> None:
+    tree = render_media_tree
+    reel_id = "qa-preview"
+    manifest = _minimal_manifest(reel_id, framing_mode="full_bleed_chin_safe")
+    analysis = _minimal_analysis(reel_id, str(tree["primary"]))
+    outs = render_reel(
+        manifest,
+        analysis,
+        work_dir=tree["work_dir"],
+        export_dir=tree["export_dir"],
+        mode="preview",
+        sfx_dir=tree["sfx_dir"],
+        media_root=tree["media_root"],
+    )
+    assert outs.preview_mp4 is not None
+    assert outs.qa_ig_mask_path is not None
+    assert outs.qa_passed is True
+    assert outs.qa_violations == []
+    work_parent = outs.preview_mp4.parent
+    mask_dir = work_parent / f"{outs.preview_mp4.stem}_overlay_mask"
+    for label in QA_STRIP_LABELS:
+        assert (mask_dir / f"{label}.png").is_file()
+    for name in ("qa_strip.jpg", "qa_ig_mask.jpg", "qa_report.json"):
+        assert (work_parent / name).is_file()
+    import json
+
+    report = json.loads((work_parent / "qa_report.json").read_text(encoding="utf-8"))
+    assert not any(v["code"] == "QA_MASK_MISSING" for v in report["violations"])
+    assert not any(v.code == "QA_MASK_MISSING" for v in outs.qa_violations)
+
+
+def test_preview_caption_mask_has_alpha_in_band(render_media_tree: dict) -> None:
+    tree = render_media_tree
+    reel_id = "caption-mask"
+    manifest = _minimal_manifest(reel_id).model_copy(update={"overlays": []})
+    analysis = _minimal_analysis(reel_id, str(tree["primary"]))
+    outs = render_reel(
+        manifest,
+        analysis,
+        work_dir=tree["work_dir"],
+        export_dir=tree["export_dir"],
+        mode="preview",
+        sfx_dir=tree["sfx_dir"],
+        media_root=tree["media_root"],
+    )
+    assert outs.preview_mp4 is not None
+    mask_dir = outs.preview_mp4.parent / f"{outs.preview_mp4.stem}_overlay_mask"
+    caption_mask = mask_dir / "caption.png"
+    assert caption_mask.is_file()
+    timestamps = qa_timestamps_for_video(
+        outs.preview_mp4,
+        manifest,
+        analysis,
+    )
+    t = timestamps["caption"]
+    scale = 540 / 1080.0
+    y1, y2 = captions.caption_band_y(
+        manifest,
+        analysis,
+        canvas_h=960,
+        scale=scale,
+    )
+
+    with Image.open(caption_mask) as mask_img:
+        alpha = np.array(mask_img)
+    placements = captions.active_caption_placements_at(
+        t,
+        manifest,
+        analysis,
+        canvas_w=540,
+        canvas_h=960,
+    )
+    assert placements, "expected active caption at caption QA timestamp"
+    assert alpha[y1:y2, :].max() > 0
+
+
+def test_render_preview_skip_qa_skips_artifacts(render_media_tree: dict) -> None:
+    tree = render_media_tree
+    reel_id = "qa-skip"
+    manifest = _minimal_manifest(reel_id)
+    analysis = _minimal_analysis(reel_id, str(tree["primary"]))
+    outs = render_reel(
+        manifest,
+        analysis,
+        work_dir=tree["work_dir"],
+        export_dir=tree["export_dir"],
+        mode="preview",
+        sfx_dir=tree["sfx_dir"],
+        media_root=tree["media_root"],
+        skip_qa=True,
+    )
+    assert outs.preview_mp4 is not None
+    assert outs.qa_ig_mask_path is None
+    assert outs.qa_passed is True
+    assert not (outs.preview_mp4.parent / "qa_report.json").is_file()
+
+
+def test_cli_render_preview_qa_failure_exits_one() -> None:
+    ig = Path("work/x/qa_ig_mask.jpg")
+    with patch("reel_factory.cli.render_reel") as mock_render:
+        mock_render.return_value = _mock_render_outputs(
+            qa_ig_mask_path=ig,
+            qa_passed=False,
+            qa_violations=[
+                QaViolation(code="QA_IG_BOTTOM", severity="error", message="bottom zone hit"),
+            ],
+        )
+        result = runner.invoke(
+            app,
+            [
+                "render",
+                "--manifest",
+                "examples/reel2_golden_manifest.json",
+                "--analysis",
+                "examples/reel2_sample_analysis.json",
+                "--mode",
+                "preview",
+            ],
+        )
+    assert result.exit_code == 1
+    assert "QA IG mask" in result.output
+    assert "QA_IG_BOTTOM" in result.output
+
+
+def test_cli_render_skip_qa_forwards_flag() -> None:
+    with patch("reel_factory.cli.render_reel") as mock_render:
+        mock_render.return_value = _mock_render_outputs()
+        result = runner.invoke(
+            app,
+            [
+                "render",
+                "--manifest",
+                "examples/reel2_golden_manifest.json",
+                "--analysis",
+                "examples/reel2_sample_analysis.json",
+                "--mode",
+                "preview",
+                "--skip-qa",
+            ],
+        )
+    assert result.exit_code == 0
+    mock_render.assert_called_once()
+    assert mock_render.call_args.kwargs.get("skip_qa") is True
