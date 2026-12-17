@@ -1,0 +1,74 @@
+{
+  "plan_id": "20261217-052755-rf-07-visual-quality-montage-primitives",
+  "slug": "rf-07-visual-quality-montage-primitives",
+  "title": "RF-07: Visual Quality, Montage Primitives & Creator Polish Overhaul",
+  "status": "draft",
+  "created_at": "2026-12-17T05:27:55Z",
+  "requirement_ref": "RF-07",
+  "deploy_mode": "local",
+  "revision_notes": [
+    "Fix standard_safe letterbox bug: full-bleed increase,crop; framed_4x3 fill-crop 4:3 window only",
+    "CRF-12 ultrafast intermediates; preview 720x1280 CRF-20; final 1080x1920 CRF-17",
+    "AnalysisResult.secondary_clips; TimelineSegment split_screen with vstack render",
+    "NarrativeCaption + stroked/shadowed Pillow captions; info_card floating/fullscreen_list + cumulative bullets",
+    "Cards/CTA visual overhaul; QA narrative caption timestamp and fullscreen_list chin skip",
+    "Style-guide, GEMINI.md, make-reel skill: Talking-Head vs Action Montage guidance",
+    "Golden reel2 fixtures unchanged; workflows and .agent-factory.yml protected"
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "tasks": [
+        {
+          "id": "task-rf07-visual-montage",
+          "title": "Visual quality, montage primitives, and creator polish",
+          "type": "engine",
+          "description": "Implement RF-07 across schema, validator, analyze, render, captions, cards, qa, media_prep intermediate encodes, style docs, and offline tests. Add split_screen and narrative_captions without breaking ReelManifest v3.0 or golden examples.",
+          "depends_on": [],
+          "owned_paths": [
+            "src/reel_factory/schema.py",
+            "src/reel_factory/validator.py",
+            "src/reel_factory/media_prep.py",
+            "src/reel_factory/analyze.py",
+            "src/reel_factory/render.py",
+            "src/reel_factory/cards.py",
+            "src/reel_factory/captions.py",
+            "src/reel_factory/qa.py",
+            "Style/style-guide.md",
+            ".agents/skills/make-reel/SKILL.md",
+            "GEMINI.md",
+            "tests/test_schema.py",
+            "tests/test_validator.py",
+            "tests/test_analyze.py",
+            "tests/test_render.py",
+            "tests/test_qa.py",
+            "tests/test_packaging.py"
+          ],
+          "protected_paths": [
+            ".github/workflows/**",
+            ".agent-factory.yml",
+            "examples/reel2_golden_manifest.json",
+            "examples/reel2_sample_analysis.json",
+            "examples/reel2_broll_index.json"
+          ],
+          "skills": [".agents/skills/make-reel/SKILL.md"],
+          "acceptance_criteria": [
+            "standard_safe and framed_4x3_top_header framing tests pass with no unintended pillarbox padding on portrait input",
+            "Intermediate encodes use -crf 12; preview 720x1280; final 1080x1920 with single delivery compression in _mux_av",
+            "analyze_reel populates secondary_clips; split_screen renders and validates as b-roll anchor",
+            "narrative_captions, cumulative info_card, fullscreen_list, and redesigned CTA pass RF-05 preview QA without false positives",
+            "examples/reel2_golden_manifest.json validates with exit 0; uv run pytest -q passes offline",
+            "Style/style-guide.md and make-reel SKILL guide format selection and new primitives with RF-06 invariants preserved"
+          ],
+          "verification_commands": [
+            "uv sync --group dev",
+            "uv run ruff check .",
+            "uv run pytest -q",
+            "bash -n scripts/setup_laptop.sh",
+            "uv run reel validate --manifest examples/reel2_golden_manifest.json --analysis examples/reel2_sample_analysis.json --broll-index examples/reel2_broll_index.json"
+          ]
+        }
+      ]
+    }
+  ]
+}
