@@ -6,7 +6,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
 import typer.main
 from typer.testing import CliRunner
 
@@ -175,11 +174,8 @@ def test_golden_manifest_validates_cleanly() -> None:
     manifest = REPO_ROOT / "examples/reel2_golden_manifest.json"
     analysis = REPO_ROOT / "examples/reel2_sample_analysis.json"
     broll = REPO_ROOT / "examples/reel2_broll_index.json"
-    missing = [p for p in (manifest, analysis, broll) if not p.is_file()]
-    if missing:
-        pytest.skip(
-            "missing golden fixtures: " + ", ".join(p.name for p in missing)
-        )
+    for fixture in (manifest, analysis, broll):
+        assert fixture.is_file(), f"missing golden fixture: {fixture.name}"
 
     runner = CliRunner()
     result = runner.invoke(

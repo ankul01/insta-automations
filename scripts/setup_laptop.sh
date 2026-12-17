@@ -60,69 +60,86 @@ ensure_face_landmarker_model_file() {
     return 1
   fi
 
-  local tmp_path
-  tmp_path="$(mktemp "${MODEL_PATH}.XXXXXX")"
+  # Subshell keeps EXIT trap locals in scope on every failure path.
+  if ! (
+    set -euo pipefail
+    tmp_path="$(mktemp "${MODEL_PATH}.XXXXXX")"
+    cleanup_model_download() {
+      rm -f "${tmp_path}"
+      rmdir "${lock_dir}" 2>/dev/null || true
+    }
+    trap cleanup_model_download EXIT
 
-  cleanup_model_download() {
-    rm -f "${tmp_path}"
-    rmdir "${lock_dir}" 2>/dev/null || true
-  }
-  trap cleanup_model_download EXIT
+    if [[ -f "${MODEL_PATH}" ]]; then
+      cleanup_model_download
+      trap - EXIT
+      exit 0
+    fi
 
-  if [[ -f "${MODEL_PATH}" ]]; then
-    cleanup_model_download
-    trap - EXIT
-    return 0
-  fi
-
-  if uv run python -c "
+    if uv run python -c "
 from reel_factory.analyze import _ensure_face_landmarker_model
 _ensure_face_landmarker_model()
 "; then
-    :
-  elif [[ ! -f "${MODEL_PATH}" ]]; then
-    # Fallback URL matches RF-03 reel_factory.analyze.FACE_LANDMARKER_URL
-    local face_landmarker_url
-    face_landmarker_url="$(
-      uv run python -c "from reel_factory.analyze import FACE_LANDMARKER_URL; print(FACE_LANDMARKER_URL, end='')"
-    )"
-    if [[ "${face_landmarker_url}" != https://* ]]; then
-      echo "Invalid face landmarker model URL." >&2
-      return 1
-    fi
-    if ! curl -fsSL --proto =https --tlsv1.2 --retry 2 --max-time 120 \
-      -o "${tmp_path}" "${face_landmarker_url}"; then
-      echo "Failed to download face landmarker model." >&2
-      return 1
-    fi
-    if ! mv -n "${tmp_path}" "${MODEL_PATH}"; then
-      if [[ ! -f "${MODEL_PATH}" ]]; then
-        echo "Failed to install face landmarker model." >&2
-        return 1
+      :
+    elif [[ ! -f "${MODEL_PATH}" ]]; then
+      # Default matches RF-03 reel_factory.analyze.FACE_LANDMARKER_URL
+      face_landmarker_url="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+      if url_from_rf03="$(
+        uv run python -c "from reel_factory.analyze import FACE_LANDMARKER_URL; print(FACE_LANDMARKER_URL, end='')" \
+          2>/dev/null || true
+      )" && [[ "${url_from_rf03}" == https://* ]]; then
+        face_landmarker_url="${url_from_rf03}"
+      fi
+      if ! curl -fsSL --proto =https --tlsv1.2 --retry 2 --max-time 120 \
+        -o "${tmp_path}" "${face_landmarker_url}"; then
+        echo "Failed to download face landmarker model." >&2
+        exit 1
+      fi
+      if ! mv -n "${tmp_path}" "${MODEL_PATH}"; then
+        if [[ ! -f "${MODEL_PATH}" ]]; then
+          echo "Failed to install face landmarker model." >&2
+          exit 1
+        fi
       fi
     fi
-  fi
 
-  cleanup_model_download
-  trap - EXIT
+    cleanup_model_download
+    trap - EXIT
 
-  if [[ ! -f "${MODEL_PATH}" ]]; then
-    echo "Face landmarker model is missing after download." >&2
+    if [[ ! -f "${MODEL_PATH}" ]]; then
+      echo "Face landmarker model is missing after download." >&2
+      exit 1
+    fi
+  ); then
+    rmdir "${lock_dir}" 2>/dev/null || true
     return 1
   fi
 }
 
 ensure_face_landmarker_model_file
 
+write_sfx_wav_if_missing() {
+  local dest="$1"
+  shift
+  if [[ -f "${dest}" ]]; then
+    return 0
+  fi
+  local tmp_path
+  tmp_path="$(mktemp "${dest}.XXXXXX")"
+  if ffmpeg -y -hide_banner -loglevel error "$@" "${tmp_path}"; then
+    mv -f "${tmp_path}" "${dest}"
+  else
+    rm -f "${tmp_path}"
+    echo "Failed to generate ${dest}." >&2
+    return 1
+  fi
+}
+
 mkdir -p assets/sfx
-if [[ ! -f assets/sfx/whoosh.wav ]]; then
-  ffmpeg -y -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=0.15" \
-    -af "volume=0.05" assets/sfx/whoosh.wav
-fi
-if [[ ! -f assets/sfx/pop.wav ]]; then
-  ffmpeg -y -hide_banner -loglevel error -f lavfi -i "anoisesrc=d=0.08:c=pink" \
-    -af "volume=0.03" assets/sfx/pop.wav
-fi
+write_sfx_wav_if_missing assets/sfx/whoosh.wav \
+  -f lavfi -i "sine=frequency=440:duration=0.15" -af "volume=0.05"
+write_sfx_wav_if_missing assets/sfx/pop.wav \
+  -f lavfi -i "anoisesrc=d=0.08:c=pink" -af "volume=0.03"
 
 if uv run reel doctor; then
   printf '\033[32mReady! Open this folder in Antigravity IDE and type /make-reel\033[0m\n'
