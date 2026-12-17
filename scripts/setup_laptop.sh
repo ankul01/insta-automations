@@ -15,7 +15,7 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
   brew install ffmpeg
 fi
 
-if ! ffmpeg -hide_banner -filters 2>/dev/null | grep -q lavfi; then
+if ! ffmpeg -hide_banner -demuxers 2>/dev/null | grep -E '[[:space:]]lavfi([[:space:]]|$)' >/dev/null; then
   echo "ffmpeg is missing lavfi filter support (required for SFX placeholders)." >&2
   exit 1
 fi
