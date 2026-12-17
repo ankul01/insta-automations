@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from PIL import Image
 from typer.testing import CliRunner
@@ -21,7 +22,7 @@ from reel_factory.cards import (
     render_hook_badge_png,
 )
 from reel_factory.cli import app
-from reel_factory.qa import QA_STRIP_LABELS, QaViolation
+from reel_factory.qa import QA_STRIP_LABELS, QaViolation, qa_timestamps_for_video
 from reel_factory.render import (
     RenderError,
     build_card_overlay_fade_filter,
@@ -686,7 +687,8 @@ def test_render_preview_auto_qa_writes_masks_and_artifacts(render_media_tree: di
     )
     assert outs.preview_mp4 is not None
     assert outs.qa_ig_mask_path is not None
-    assert outs.qa_passed is not None
+    assert outs.qa_passed is True
+    assert outs.qa_violations == []
     work_parent = outs.preview_mp4.parent
     mask_dir = work_parent / f"{outs.preview_mp4.stem}_overlay_mask"
     for label in QA_STRIP_LABELS:
@@ -698,6 +700,51 @@ def test_render_preview_auto_qa_writes_masks_and_artifacts(render_media_tree: di
     report = json.loads((work_parent / "qa_report.json").read_text(encoding="utf-8"))
     assert not any(v["code"] == "QA_MASK_MISSING" for v in report["violations"])
     assert not any(v.code == "QA_MASK_MISSING" for v in outs.qa_violations)
+
+
+def test_preview_caption_mask_has_alpha_in_band(render_media_tree: dict) -> None:
+    tree = render_media_tree
+    reel_id = "caption-mask"
+    manifest = _minimal_manifest(reel_id).model_copy(update={"overlays": []})
+    analysis = _minimal_analysis(reel_id, str(tree["primary"]))
+    outs = render_reel(
+        manifest,
+        analysis,
+        work_dir=tree["work_dir"],
+        export_dir=tree["export_dir"],
+        mode="preview",
+        sfx_dir=tree["sfx_dir"],
+        media_root=tree["media_root"],
+    )
+    assert outs.preview_mp4 is not None
+    mask_dir = outs.preview_mp4.parent / f"{outs.preview_mp4.stem}_overlay_mask"
+    caption_mask = mask_dir / "caption.png"
+    assert caption_mask.is_file()
+    timestamps = qa_timestamps_for_video(
+        outs.preview_mp4,
+        manifest,
+        analysis,
+    )
+    t = timestamps["caption"]
+    scale = 540 / 1080.0
+    y1, y2 = captions.caption_band_y(
+        manifest,
+        analysis,
+        canvas_h=960,
+        scale=scale,
+    )
+
+    with Image.open(caption_mask) as mask_img:
+        alpha = np.array(mask_img)
+    placements = captions.active_caption_placements_at(
+        t,
+        manifest,
+        analysis,
+        canvas_w=540,
+        canvas_h=960,
+    )
+    assert placements, "expected active caption at caption QA timestamp"
+    assert alpha[y1:y2, :].max() > 0
 
 
 def test_render_preview_skip_qa_skips_artifacts(render_media_tree: dict) -> None:

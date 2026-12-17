@@ -21,7 +21,7 @@ from reel_factory.qa import (
     QA_STRIP_LABELS,
     QaViolation,
     generate_qa_artifacts,
-    qa_frame_timestamps,
+    qa_timestamps_for_video,
 )
 from reel_factory.schema import AnalysisResult, BrollIndex, ReelManifest, SfxCue, TimelineSegment
 from reel_factory.validator import (
@@ -624,6 +624,7 @@ class _TimedOverlay:
     x: int
     y: int
     fade_in_sec: float = 0.0
+    is_fullscreen_backdrop: bool = False
 
 
 def _collect_timed_overlays(
@@ -681,7 +682,16 @@ def _collect_timed_overlays(
             img = cards.render_flash_card_png(overlay.text, (max(w, 1), max(h, 1)))
             png = scratch / f"overlay_{i}.png"
             img.save(png)
-            overlays.append(_TimedOverlay(png, overlay.start, overlay.end, x, y))
+            overlays.append(
+                _TimedOverlay(
+                    png,
+                    overlay.start,
+                    overlay.end,
+                    x,
+                    y,
+                    is_fullscreen_backdrop=rect is None,
+                )
+            )
         elif overlay.type == "cta":
             img = cards.render_cta_png(overlay.handle, overlay.tagline)
             if scale != 1.0:
@@ -776,6 +786,7 @@ def _rasterize_overlay_alpha_mask(
     t: float,
     overlays: list[_TimedOverlay],
     manifest: ReelManifest,
+    analysis: AnalysisResult,
     *,
     canvas_w: int,
     canvas_h: int,
@@ -795,8 +806,20 @@ def _rasterize_overlay_alpha_mask(
         y2 = _scale_int(pip.y2, scale)
         draw.rectangle([(x1, y1), (x2, y2)], fill=255)
 
+    for placement in captions.active_caption_placements_at(
+        t,
+        manifest,
+        analysis,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+    ):
+        alpha = placement.image.split()[3]
+        mask.paste(alpha, (placement.x, placement.y), alpha)
+
     for item in overlays:
         if not _overlay_active_at(t, item):
+            continue
+        if item.is_fullscreen_backdrop:
             continue
         rgba = Image.open(item.path).convert("RGBA")
         alpha = rgba.split()[3]
@@ -819,13 +842,19 @@ def export_preview_qa_overlay_masks(
 ) -> Path:
     mask_dir = preview_mp4.parent / f"{preview_mp4.stem}_overlay_mask"
     mask_dir.mkdir(parents=True, exist_ok=True)
-    timestamps = qa_frame_timestamps(manifest, analysis, cover_path=cover_path)
+    timestamps = qa_timestamps_for_video(
+        preview_mp4,
+        manifest,
+        analysis,
+        cover_path=cover_path,
+    )
     for label in QA_STRIP_LABELS:
         t = timestamps[label]
         alpha_mask = _rasterize_overlay_alpha_mask(
             t,
             overlays,
             manifest,
+            analysis,
             canvas_w=canvas_w,
             canvas_h=canvas_h,
         )

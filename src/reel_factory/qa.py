@@ -178,6 +178,13 @@ def _chin_rect_violation(rect: OverlayRect, chin_y_p95: float) -> bool:
     return rect.y1 < chin_y_p95 + CHIN_BUFFER_PX
 
 
+def _flash_card_at_time(t: float, manifest: ReelManifest) -> bool:
+    for overlay in manifest.overlays:
+        if overlay.type == "flash_card" and overlay.start <= t < overlay.end:
+            return True
+    return False
+
+
 def _speaker_at_time(t: float, manifest: ReelManifest) -> bool:
     for seg, out_start, out_end in _output_timeline(manifest.segments):
         if seg.type == "speaker" and out_start <= t < out_end:
@@ -562,10 +569,12 @@ def _check_collisions(
                 )
                 continue
             chin_for_label = None
+            label_t = timestamps[label]
             if (
                 label != "cover"
                 and chin_mask_full is not None
-                and _speaker_at_time(timestamps[label], manifest)
+                and _speaker_at_time(label_t, manifest)
+                and not _flash_card_at_time(label_t, manifest)
             ):
                 chin_for_label = chin_mask_full
             violations.extend(
@@ -589,6 +598,22 @@ def _default_overlay_mask_dir(video_path: Path) -> Path:
     return video_path.parent / f"{video_path.stem}_overlay_mask"
 
 
+def qa_timestamps_for_video(
+    video_path: Path,
+    manifest: ReelManifest,
+    analysis: AnalysisResult,
+    *,
+    cover_path: Path | None = None,
+) -> dict[str, float]:
+    timestamps = qa_frame_timestamps(manifest, analysis, cover_path=cover_path)
+    video_duration = _probe_video_duration(video_path)
+    return _clamp_timestamps_for_video(
+        timestamps,
+        reel_duration=_reel_duration(manifest),
+        video_duration=video_duration,
+    )
+
+
 def generate_qa_artifacts(
     video_path: Path,
     manifest: ReelManifest,
@@ -600,12 +625,11 @@ def generate_qa_artifacts(
 ) -> QaReport:
     out_dir.mkdir(parents=True, exist_ok=True)
     mask_dir = overlay_mask_dir if overlay_mask_dir is not None else _default_overlay_mask_dir(video_path)
-    timestamps = qa_frame_timestamps(manifest, analysis, cover_path=cover_path)
-    video_duration = _probe_video_duration(video_path)
-    timestamps = _clamp_timestamps_for_video(
-        timestamps,
-        reel_duration=_reel_duration(manifest),
-        video_duration=video_duration,
+    timestamps = qa_timestamps_for_video(
+        video_path,
+        manifest,
+        analysis,
+        cover_path=cover_path,
     )
 
     with tempfile.TemporaryDirectory(prefix="qa_frames_") as tmp:
